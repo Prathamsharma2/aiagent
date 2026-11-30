@@ -210,13 +210,23 @@ class JobApplier:
     def _smart_handle_validation_errors(self, page, user_data):
         """Finds fields that have validation error classes or missing inputs and auto-fills them."""
         try:
+            phone_val = (user_data.get("phone") or "7988105180").strip()
+            digits_target = re.sub(r'\D', '', phone_val)
+
             # 1. Elements marked invalid with aria-invalid="true"
             for inp in page.query_selector_all("[aria-invalid='true']"):
                 try:
                     tag = inp.evaluate("el => el.tagName.toLowerCase()")
                     t = (inp.get_attribute("type") or "").lower()
                     aria = (inp.get_attribute("aria-label") or "").lower()
-                    if tag == "textarea":
+                    inp_name = (inp.get_attribute("name") or "").lower()
+                    inp_id = (inp.get_attribute("id") or "").lower()
+                    ctx = f"{aria} {inp_name} {inp_id}"
+
+                    if any(w in ctx for w in ["phone", "mobile", "tel"]):
+                        inp.fill("")
+                        inp.fill(phone_val)
+                    elif tag == "textarea":
                         inp.fill("Yes, I have relevant experience.")
                     elif t in ["text", "number"]:
                         inp.fill("6" if "month" in aria else "1")
@@ -241,8 +251,13 @@ class JobApplier:
                         tag = inp.evaluate("el => el.tagName.toLowerCase()")
                         aria = (inp.get_attribute("aria-label") or "").lower()
                         p_text = (parent.inner_text() or "").lower()
+                        has_phone = any(w in aria or w in p_text or w in err_text for w in ["phone", "mobile", "contact number", "cell", "telephone"])
                         has_month = "month" in aria or "month" in p_text
-                        if tag == "textarea":
+
+                        if has_phone:
+                            inp.fill("")
+                            inp.fill(phone_val)
+                        elif tag == "textarea":
                             inp.fill("Yes, I have extensive relevant experience.")
                         elif "number" in err_text or "whole number" in err_text or t == "number":
                             inp.fill("6" if has_month else "1")
@@ -877,12 +892,17 @@ class JobApplier:
             return
         try:
             # --- 1. Country Code & Phone (India +91) ---
+            phone_val = (user_data.get("phone") or "7988105180").strip()
+            digits_target = re.sub(r'\D', '', phone_val)
+
             for sel in [
                 "select[id*='countryCode']",
                 "select[id*='phoneNumber-country']",
                 "select[name*='countryCode']",
                 "select[name*='country']",
-                "select[id*='country']"
+                "select[id*='country']",
+                "select[aria-label*='country' i]",
+                "select[aria-label*='code' i]"
             ]:
                 try:
                     if page.is_visible(sel, timeout=100):
@@ -897,13 +917,27 @@ class JobApplier:
                 except:
                     pass
 
-            for sel in ["input[id*='phoneNumber']", "input[type='tel']", "input[name*='phone']"]:
-                if page.is_visible(sel, timeout=50):
-                    current = page.input_value(sel)
-                    if not current.strip():
-                        # Fill 10-digit Indian mobile number
-                        page.fill(sel, user_data.get("phone", "7988105180"))
-                    break
+            for sel in [
+                "input[id*='phoneNumber']",
+                "input[type='tel']",
+                "input[name*='phone' i]",
+                "input[id*='phone' i]",
+                "input[aria-label*='phone' i]",
+                "input[aria-label*='mobile' i]",
+                "input[placeholder*='phone' i]",
+                "input[placeholder*='mobile' i]"
+            ]:
+                try:
+                    if page.is_visible(sel, timeout=100):
+                        current = (page.input_value(sel) or "").strip()
+                        current_digits = re.sub(r'\D', '', current)
+                        if digits_target not in current_digits or len(current_digits) < 10:
+                            page.fill(sel, "")
+                            page.fill(sel, phone_val)
+                            print(f"  📞 Filled complete mobile number: {phone_val}")
+                        break
+                except:
+                    pass
 
             # --- 2. First Name ---
             for sel in ["input[id*='firstName']", "input[name*='firstName']"]:
@@ -937,9 +971,6 @@ class JobApplier:
                 try:
                     if not inp.is_visible():
                         continue
-                    val = inp.input_value() or ""
-                    if val.strip():
-                        continue  # Already filled
 
                     # Contextual label analysis
                     label_text = ""
@@ -953,6 +984,21 @@ class JobApplier:
                     placeholder = (inp.get_attribute("placeholder") or "").lower()
                     inp_name = (inp.get_attribute("name") or "").lower()
                     context = f"{label_text} {aria_label} {placeholder} {inp_name}"
+
+                    val = inp.input_value() or ""
+
+                    # Check if this input is a phone/mobile input FIRST
+                    is_phone = any(w in context for w in ["phone", "mobile", "contact number", "cell", "telephone", "whatsapp"])
+                    if is_phone:
+                        val_digits = re.sub(r'\D', '', val)
+                        if digits_target not in val_digits or len(val_digits) < 10:
+                            inp.fill("")
+                            inp.fill(phone_val)
+                            print(f"  📞 Filled complete phone number: {phone_val}")
+                        continue
+
+                    if val.strip():
+                        continue  # Already filled
 
                     is_num = (inp.get_attribute("type") or "").lower() == "number" or "number" in (inp.get_attribute("inputmode") or "")
 
