@@ -6,6 +6,7 @@ import re
 import json
 from cover_letter import CoverLetterGenerator
 from resume_router import ResumeRouter
+from free_guard import FreeGuard
 
 class JobApplier:
     def __init__(self, use_tor=False, cover_letter_gen=None, resume_router=None):
@@ -365,6 +366,13 @@ class JobApplier:
         for step in range(15):
             self._close_messaging_overlays()
             time.sleep(0.5)
+
+            # Free Guard: Guarantee 100% free application
+            is_paid, reason = FreeGuard.check_page_for_paid(self.page)
+            if is_paid:
+                print(f"⚠️ [FREE GUARD ACTIVE]: {reason} -> Aborting application and leaving modal!")
+                self._dismiss_modal()
+                return False
 
             # Check if form/modal is still active
             form_active = False
@@ -752,6 +760,14 @@ class JobApplier:
 
                 if "unable to load the page" in pane_text or "job posting has been removed" in pane_text:
                     print(f"  ⚠️ Job #{idx+1}: '{title}' (ID: {jid}) has been removed or unable to load. Skipping...")
+                    if jid != "unknown":
+                        self.session_skipped_ids.add(str(jid))
+                    continue
+
+                # 4b. Free Guard check: skip any paid posting or billing screen
+                is_paid, reason = FreeGuard.check_page_for_paid(self.page)
+                if is_paid:
+                    print(f"  ⚠️ [FREE GUARD ACTIVE]: {reason} -> SKIPPING '{title}' immediately!")
                     if jid != "unknown":
                         self.session_skipped_ids.add(str(jid))
                     continue

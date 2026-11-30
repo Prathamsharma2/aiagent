@@ -2,6 +2,7 @@ import requests
 from bs4 import BeautifulSoup
 import urllib.parse
 import time
+import re
 
 class JobSearcher:
     def __init__(self, proxy_manager=None):
@@ -32,6 +33,9 @@ class JobSearcher:
             "Data Science Engineer",
         ]
 
+    # ==========================================
+    # 1. LINKEDIN EASY APPLY (100% Free)
+    # ==========================================
     def _build_linkedin_jobs(self, role, location="India", count=25, time_filter=None):
         """
         Build LinkedIn Easy Apply job URLs for a given role.
@@ -39,56 +43,137 @@ class JobSearcher:
         Includes geoId=102713980 for India to avoid local geofencing.
         """
         query = urllib.parse.quote(role)
-        loc   = urllib.parse.quote(location)
+        loc = urllib.parse.quote(location)
         geo_id = "&geoId=102713980" if location.lower() == "india" else ""
         
-        base  = (
+        base = (
             f"https://www.linkedin.com/jobs/search/"
             f"?keywords={query}&location={loc}{geo_id}&f_AL=true"
         )
         if time_filter:
             base += f"&f_TPR={time_filter}"
 
-        print(f"  🌐 LinkedIn URL: {base}")
-
-        # Generate job-page entries (each ?start=N loads the next set of results)
         jobs = []
         for page_offset in range(0, max(count, 25), 25):
             jobs.append({
+                "platform": "linkedin",
                 "title": role,
                 "url": f"{base}&start={page_offset}",
                 "desc": f"LinkedIn Easy Apply listing for {role} in {location}",
             })
         return jobs
 
-    def get_all_jobs(self, location="India", jobs_per_role=25):
+    # ==========================================
+    # 2. NAUKRI (100% Free for Applicants)
+    # ==========================================
+    def _build_naukri_jobs(self, role, location="India", experience=0):
+        """
+        Build Naukri search URLs filtered for fresh/0-1 yr experience.
+        experience=0 ensures 0-1 yr experience filter is active.
+        """
+        slug = re.sub(r'[^a-zA-Z0-9\s-]', '', role.lower())
+        slug = re.sub(r'\s+', '-', slug.strip())
+        loc_slug = location.lower().replace(" ", "-")
+        
+        url = f"https://www.naukri.com/{slug}-jobs-in-{loc_slug}?experience={experience}"
+        return [{
+            "platform": "naukri",
+            "title": role,
+            "url": url,
+            "desc": f"Naukri jobs for {role} in {location} (Exp: {experience} yrs)",
+        }]
+
+    # ==========================================
+    # 3. WE WORK REMOTELY (100% Free for Remote Applicants)
+    # ==========================================
+    def _build_wwr_jobs(self, role=None):
+        """
+        Build We Work Remotely category and RSS search targets.
+        """
+        wwr_targets = [
+            {
+                "platform": "wwr",
+                "title": "Full Stack Programming",
+                "url": "https://weworkremotely.com/categories/remote-full-stack-programming-jobs",
+                "rss": "https://weworkremotely.com/categories/remote-full-stack-programming-jobs.rss",
+                "desc": "We Work Remotely - Full Stack Programming"
+            },
+            {
+                "platform": "wwr",
+                "title": "Back End Programming",
+                "url": "https://weworkremotely.com/categories/remote-back-end-programming-jobs",
+                "rss": "https://weworkremotely.com/categories/remote-back-end-programming-jobs.rss",
+                "desc": "We Work Remotely - Back End Programming"
+            },
+            {
+                "platform": "wwr",
+                "title": "Front End Programming",
+                "url": "https://weworkremotely.com/categories/remote-front-end-programming-jobs",
+                "rss": "https://weworkremotely.com/categories/remote-front-end-programming-jobs.rss",
+                "desc": "We Work Remotely - Front End Programming"
+            },
+            {
+                "platform": "wwr",
+                "title": "DevOps and Sysadmin",
+                "url": "https://weworkremotely.com/categories/remote-devops-sysadmin-jobs",
+                "rss": "https://weworkremotely.com/categories/remote-devops-sysadmin-jobs.rss",
+                "desc": "We Work Remotely - DevOps and Cloud"
+            }
+        ]
+        if role:
+            encoded = urllib.parse.quote(role)
+            wwr_targets.append({
+                "platform": "wwr",
+                "title": role,
+                "url": f"https://weworkremotely.com/remote-jobs/search?term={encoded}",
+                "desc": f"We Work Remotely Search: {role}"
+            })
+        return wwr_targets
+
+    # ==========================================
+    # 4. Y COMBINATOR WORK AT A STARTUP (100% Free)
+    # ==========================================
+    def _build_yc_jobs(self, role=None):
+        """
+        Build YC Work at a Startup target URLs.
+        """
+        query = f"&query={urllib.parse.quote(role)}" if role else ""
+        return [{
+            "platform": "yc",
+            "title": role or "Software Engineer",
+            "url": f"https://www.workatastartup.com/jobs/v2?role=eng{query}",
+            "desc": f"YC Work at a Startup: {role or 'Engineering'}"
+        }]
+
+    # ==========================================
+    # General Search API
+    # ==========================================
+    def search_jobs_for_roles(self, roles, location="India", count_per_role=25, platform="linkedin"):
+        """
+        Search for jobs across specified platform.
+        platform can be: 'linkedin', 'naukri', 'wwr', 'yc', or 'all'
+        """
+        all_jobs = []
+        platform = platform.lower()
+
+        for r in roles:
+            if platform in ["linkedin", "all"]:
+                all_jobs.extend(self._build_linkedin_jobs(r, location, count=count_per_role))
+            if platform in ["naukri", "all"]:
+                all_jobs.extend(self._build_naukri_jobs(r, location, experience=0))
+            if platform in ["wwr", "all"]:
+                all_jobs.extend(self._build_wwr_jobs(r))
+            if platform in ["yc", "all"]:
+                all_jobs.extend(self._build_yc_jobs(r))
+
+        return all_jobs
+
+    def get_all_jobs(self, location="India", jobs_per_role=25, platform="linkedin"):
         """
         Returns a combined list of jobs for ALL web dev and data science roles.
         """
-        all_jobs = []
+        roles = self.WEB_DEV_ROLES + self.DATA_SCIENCE_ROLES
+        return self.search_jobs_for_roles(roles, location=location, count_per_role=jobs_per_role, platform=platform)
 
-        print("\n📋 Web Development roles:")
-        for role in self.WEB_DEV_ROLES:
-            print(f"  🔎 Searching: {role}")
-            all_jobs.extend(self._build_linkedin_jobs(role, location, jobs_per_role))
-            time.sleep(0.2)  # small delay
-
-        print("\n📋 Data Science / AI roles:")
-        for role in self.DATA_SCIENCE_ROLES:
-            print(f"  🔎 Searching: {role}")
-            all_jobs.extend(self._build_linkedin_jobs(role, location, jobs_per_role))
-            time.sleep(0.2)
-
-        print(f"\n✅ Total job search targets: {len(all_jobs)}")
-        return all_jobs
-
-    # Search across multiple roles
-    def search_jobs_for_roles(self, roles, location="India", count_per_role=25):
-        all_jobs = []
-        for r in roles:
-            all_jobs.extend(self._build_linkedin_jobs(r, location, count=count_per_role))
-        return all_jobs
-
-    # kept for backwards-compatibility
     def search_jobs(self, role, location="India"):
         return self._build_linkedin_jobs(role, location, count=25)
