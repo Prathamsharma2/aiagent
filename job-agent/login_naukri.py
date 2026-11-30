@@ -11,7 +11,15 @@ def main():
     print("=" * 60)
     print("🔐 NAUKRI BROWSER LOGIN HELPER")
     print("=" * 60)
-    print("Opening Chrome with your persistent profile...")
+    print("🚀 Opening Chrome browser with your profile...")
+
+    # Clean stale locks
+    import glob
+    for lock_file in glob.glob(os.path.join(session_dir, "Singleton*")):
+        try:
+            os.remove(lock_file)
+        except Exception:
+            pass
 
     with sync_playwright() as p:
         browser = p.chromium.launch_persistent_context(
@@ -28,23 +36,67 @@ def main():
         )
         page = browser.pages[0] if browser.pages else browser.new_page()
         page.add_init_script("delete Object.getPrototypeOf(navigator).webdriver")
+        page.set_default_navigation_timeout(90000)
 
-        print("🌐 Navigating to Naukri Login page...")
-        page.goto("https://www.naukri.com/nlogin/login", wait_until="domcontentloaded")
-
-        print("\n👉 Chrome window mein apna Naukri login (Email/Phone + OTP/Password) complete karein.")
-        print("👉 Login ho jaane ke baad profile page dikhega.")
-        print("-" * 60)
+        print("🌐 Navigating to Naukri login page...")
         try:
-            input("👉 Jab login ho jaye, session save karne ke liye yahan ENTER dabayein: ")
-        except (KeyboardInterrupt, EOFError):
-            pass
+            page.goto("https://www.naukri.com/nlogin/login", wait_until="commit", timeout=60000)
+        except Exception as e:
+            print(f"ℹ️ Page loading in browser: {e}")
 
-        print("💾 Session save ho raha hai...")
-        page.wait_for_timeout(2000)
-        browser.close()
-        print("🎉 Login cookies aur session successfully save ho gaya!")
-        print("Ab agent automatically aapke account se apply karega.")
+        print("\n" + "=" * 60)
+        print("👉 Chrome window open hai.")
+        print("👉 Apna Mobile/Email aur Password/OTP daal kar LOGIN karein.")
+        print("⚡ Login hote hi yeh automatically session save karke confirm karega!")
+        print("=" * 60 + "\n")
+
+        # Smart wait loop: auto-detects successful login
+        logged_in = False
+        start_time = time.time()
+        timeout_seconds = 600  # 10 minutes
+
+        while time.time() - start_time < timeout_seconds:
+            try:
+                # Check if page is closed by user
+                if page.is_closed():
+                    print("ℹ️ Window closed by user.")
+                    break
+
+                current_url = page.url.lower()
+                
+                # Check URL redirect to dashboard / homepage / profile
+                if "mnjuser" in current_url and "login" not in current_url:
+                    logged_in = True
+                    break
+
+                # Check for profile elements (only visible when logged in)
+                profile = page.query_selector(
+                    ".view-profile-wrapper, a[href*='/mnjuser/profile'], a[title*='profile'], .user-name"
+                )
+                if profile:
+                    logged_in = True
+                    break
+
+            except Exception:
+                pass
+
+            time.sleep(2)
+
+        if logged_in:
+            print("\n🎉 SUCCESS: Naukri Login detect ho gaya!")
+            try:
+                page.wait_for_timeout(4000)
+            except Exception:
+                pass
+            print("💾 Session aur cookies successfully save ho gaye.")
+        else:
+            print("\nℹ️ Session timeout ya finish hua.")
+
+        try:
+            browser.close()
+        except Exception:
+            pass
+        print("👋 Browser session closed.")
 
 if __name__ == "__main__":
     main()

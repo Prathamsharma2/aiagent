@@ -55,6 +55,12 @@ class JobApplier:
             self.playwright = sync_playwright().start()
         
         session_dir = os.path.join(self.data_dir, "browser_session")
+        import glob
+        for lock_file in glob.glob(os.path.join(session_dir, "Singleton*")):
+            try:
+                os.remove(lock_file)
+            except Exception:
+                pass
         
         browser_args = ["--disable-blink-features=AutomationControlled"]
         if self.use_tor:
@@ -80,11 +86,23 @@ class JobApplier:
             print("\n" + "="*65)
             print("🔐 LINKEDIN LOGIN REQUIRED")
             print("Aapka browser khul chuka hai. Kripya apna LinkedIn login karein.")
-            print("Login karne ke baad terminal mein ENTER dabayein taaki agent continue kar sake.")
+            print("Login complete hote hi agent automatically continue karega!")
             print("="*65 + "\n")
-            self.page.goto("https://www.linkedin.com/login", wait_until="domcontentloaded")
-            input("👉 LinkedIn login complete hone ke baad yahan ENTER dabayein: ")
-            print("✅ Login completed! Continuing job search...")
+            try:
+                self.page.goto("https://www.linkedin.com/login", wait_until="domcontentloaded", timeout=30000)
+            except Exception:
+                pass
+
+            for _ in range(150):
+                time.sleep(2)
+                try:
+                    cookies = self.browser_context.cookies("https://www.linkedin.com")
+                    if any(c.get("name") == "li_at" for c in cookies) or "feed" in self.page.url:
+                        print("✅ LinkedIn login detected! Continuing job search...")
+                        has_li_at = True
+                        break
+                except Exception:
+                    pass
         else:
             print("✅ LinkedIn session verified (Logged in).")
 

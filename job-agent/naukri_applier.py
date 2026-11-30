@@ -39,6 +39,14 @@ class NaukriApplier:
         if self.browser is not None:
             return
 
+        # Clean stale Singleton locks to prevent launch crashes
+        import glob
+        for lock_file in glob.glob(os.path.join(self.session_dir, "Singleton*")):
+            try:
+                os.remove(lock_file)
+            except Exception:
+                pass
+
         print("🚀 [Naukri] Launching Chrome browser with stealth...")
         self.playwright = sync_playwright().start()
         self.browser = self.playwright.chromium.launch_persistent_context(
@@ -75,7 +83,7 @@ class NaukriApplier:
 
     def ensure_login(self):
         """
-        Verify if the user is logged into Naukri; if not, open login page and pause.
+        Verify if the user is logged into Naukri; if not, open login page and wait for login.
         """
         self.start_session()
         try:
@@ -84,22 +92,44 @@ class NaukriApplier:
         except Exception:
             pass
         
-        login_btn = self.page.query_selector("a#login_Layer, a:has-text('Login')")
-        profile_elem = self.page.query_selector(".view-profile-wrapper, .nI-gNb-drawer__icon, a[href*='/mnjuser/profile']")
-        
-        if not profile_elem and login_btn:
+        is_logged_in = False
+        current_url = self.page.url.lower()
+        if "mnjuser" in current_url and "login" not in current_url:
+            is_logged_in = True
+
+        profile = self.page.query_selector("a[href*='/mnjuser/profile'], .view-profile-wrapper, a[title*='profile']")
+        if profile:
+            is_logged_in = True
+
+        if not is_logged_in:
             print("\n" + "="*65)
             print("🔐 NAUKRI LOGIN REQUIRED")
             print("👉 Open Chrome window mein apna Naukri account login karein.")
-            print("👉 Login hone ke baad terminal mein ENTER dabayein.")
+            print("👉 Login hote hi agent automatically apply karna shuru kar dega!")
             print("="*65 + "\n")
-            self.page.goto("https://www.naukri.com/nlogin/login", timeout=20000, wait_until="domcontentloaded")
             try:
-                input("👉 Login complete hone par yahan ENTER dabayein: ")
-            except (KeyboardInterrupt, EOFError):
+                self.page.goto("https://www.naukri.com/nlogin/login", timeout=30000, wait_until="commit")
+            except Exception:
                 pass
-            print("✅ Continuing with Naukri session...")
-            return True
+
+            for _ in range(150):
+                time.sleep(2)
+                try:
+                    c_url = self.page.url.lower()
+                    if "mnjuser" in c_url and "login" not in c_url:
+                        is_logged_in = True
+                        break
+                    if self.page.query_selector("a[href*='/mnjuser/profile'], .view-profile-wrapper"):
+                        is_logged_in = True
+                        break
+                except Exception:
+                    pass
+
+            if is_logged_in:
+                print("✅ [Naukri] Login verified successfully!")
+            else:
+                print("⚠️ [Naukri] Login wait timed out.")
+            return is_logged_in
         else:
             print("✅ [Naukri] Logged in successfully!")
             return True
