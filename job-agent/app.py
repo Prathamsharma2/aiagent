@@ -68,6 +68,9 @@ def run_agent():
                     "experience": "6 months",
                     "experience_months": "6",
                     "experience_years": "1",
+                    "current_salary": "0",
+                    "expected_salary": "1200000",
+                    "expected_salary_lpa": "12",
                     "cover_letter": cover_letter
                 }
 

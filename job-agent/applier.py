@@ -974,8 +974,16 @@ class JobApplier:
                             inp.fill(user_data.get("experience_years", "1"))
                         else:
                             inp.fill(user_data.get("experience", "6 months"))
-                    elif any(w in context for w in ["salary", "ctc", "lpa", "package", "compensation", "remuneration"]):
-                        inp.fill("600000")
+                    elif any(w in context for w in ["salary", "ctc", "lpa", "package", "compensation", "remuneration", "pay"]):
+                        is_current = any(w in context for w in ["current", "present", "existing", "drawn", "fixed", "today", "now"])
+                        is_lpa = any(w in context for w in ["lpa", "lakh", "lac", "lakhs", "lacs"])
+                        if is_current:
+                            inp.fill(user_data.get("current_salary", "0"))
+                        else:
+                            if is_lpa:
+                                inp.fill(user_data.get("expected_salary_lpa", "12"))
+                            else:
+                                inp.fill(user_data.get("expected_salary", "1200000"))
                     elif any(w in context for w in ["notice", "period", "days"]):
                         inp.fill("30")
                     elif any(w in context for w in ["linkedin", "profile"]):
@@ -1134,7 +1142,30 @@ class JobApplier:
                     if selected:
                         continue
 
-                    # Step C: Otherwise pick first valid non-placeholder option
+                    # Step C: If this dropdown asks about Salary / Compensation
+                    if any(w in d_ctx for w in ["salary", "ctc", "compensation", "remuneration", "package"]):
+                        is_current = any(w in d_ctx for w in ["current", "present", "existing", "drawn"])
+                        if is_current:
+                            for opt in options:
+                                t = opt.inner_text().lower()
+                                val = opt.get_attribute("value") or ""
+                                if any(k in t for k in ["0-", "0 -", "< 3", "<3", "less than 3", "fresher", "0 lpa", "0 lac", "0"]):
+                                    dropdown.select_option(value=val)
+                                    selected = True
+                                    break
+                        else:
+                            for opt in options:
+                                t = opt.inner_text().lower()
+                                val = opt.get_attribute("value") or ""
+                                if any(k in t for k in ["12", "10-15", "10 - 15", "10-12", "12-15", "12 lpa", "1200000"]):
+                                    dropdown.select_option(value=val)
+                                    selected = True
+                                    break
+
+                    if selected:
+                        continue
+
+                    # Step D: Otherwise pick first valid non-placeholder option
                     for opt in options:
                         val = opt.get_attribute("value") or ""
                         text = opt.inner_text().lower()
@@ -1144,7 +1175,7 @@ class JobApplier:
                 except:
                     pass
 
-            # Custom Artdeco comboboxes (Search India first, or Experience options)
+            # Custom Artdeco comboboxes (Search India first, or Experience/Salary options)
             comboboxes = page.query_selector_all("div[role='combobox'], input[role='combobox']")
             for combo in comboboxes:
                 try:
@@ -1177,6 +1208,19 @@ class JobApplier:
                         exp_opt = page.query_selector("div[role='option']:has-text('6 month'), li[role='option']:has-text('6 month'), div[role='option']:has-text('0-1'), li[role='option']:has-text('0-1'), div[role='option']:has-text('1 year'), li[role='option']:has-text('1 year')")
                         if exp_opt:
                             exp_opt.click()
+                            continue
+
+                    # If it's a Salary / Compensation combobox
+                    if any(w in c_ctx for w in ["salary", "ctc", "compensation", "remuneration", "package"]):
+                        is_current = any(w in c_ctx for w in ["current", "present", "existing", "drawn"])
+                        combo.click()
+                        time.sleep(0.3)
+                        if is_current:
+                            sal_opt = page.query_selector("div[role='option']:has-text('0'), li[role='option']:has-text('0'), div[role='option']:has-text('Fresher'), li[role='option']:has-text('Fresher')")
+                        else:
+                            sal_opt = page.query_selector("div[role='option']:has-text('12'), li[role='option']:has-text('12'), div[role='option']:has-text('10-15'), li[role='option']:has-text('10-15')")
+                        if sal_opt:
+                            sal_opt.click()
                             continue
 
                     combo.click()
