@@ -259,13 +259,22 @@ class JobApplier:
                             inp.fill(phone_val)
                         elif tag == "textarea":
                             inp.fill("Yes, I have extensive relevant experience.")
-                        elif "number" in err_text or "whole number" in err_text or t == "number":
-                            inp.fill("6" if has_month else "1")
-                        elif t == "text":
-                            if any(w in err_text for w in ["number", "digit", "decimal", "range", "between"]):
-                                inp.fill("6" if has_month else "1")
+                        elif t in ["number", "text"]:
+                            if any(w in p_text or w in aria for w in ["salary", "ctc"]):
+                                inp.fill(user_data.get("expected_salary", "1200000"))
+                            elif any(w in p_text or w in aria for w in ["notice"]):
+                                inp.fill(user_data.get("notice_period", "15"))
+                            elif any(w in p_text or w in aria for w in ["school", "university", "college"]):
+                                inp.fill(user_data.get("university", "Chitkara University"))
+                            elif any(w in p_text or w in aria for w in ["degree"]):
+                                inp.fill(user_data.get("degree", "Bachelor of Engineering"))
+                            elif any(w in p_text or w in aria for w in ["major", "study"]):
+                                inp.fill(user_data.get("field_of_study", "Computer Science"))
+                            elif any(w in p_text or w in aria for w in ["company", "employer"]):
+                                inp.fill(user_data.get("current_company", "Quikry"))
                             else:
-                                inp.fill("6 months" if any(w in p_text for w in ["experience", "exp"]) else "Yes")
+                                # For skills or experience with error: ALWAYS an integer (6 for month, 1 for year)
+                                inp.fill("6" if has_month else "1")
                         elif t in ["radio", "checkbox"]:
                             inp.check(force=True)
                         elif tag == "select":
@@ -1009,17 +1018,19 @@ class JobApplier:
                         "java", "javascript", "typescript", "c++", "c#", "golang",
                         "machine learning", "data", "ml", "ai", "docker", "kubernetes",
                         "git", "linux", "cloud", "api", "rest", "backend", "frontend",
-                        "html", "css", "vue", "angular", "spark", "hadoop", "pandas"
+                        "html", "css", "vue", "angular", "spark", "hadoop", "pandas",
+                        "visualization", "deep learning", "nlp", "framework", "frameworks",
+                        "algorithm", "algorithms", "tableau", "powerbi", "excel", "nosql",
+                        "scikit", "numpy", "tensorflow", "pytorch", "keras", "opencv", "llm", "genai"
                     ])
 
-                    # 1. Experience & Skill Duration Fields
+                    # 1. Experience & Skill Duration Fields (Always a clean integer)
                     if has_exp:
                         if has_month:
                             inp.fill(user_data.get("experience_months", "6"))
-                        elif is_num or any(w in context for w in ["year", "scale", "rating", "score", "whole number", "between 0 and 99", "range"]):
-                            inp.fill(user_data.get("experience_years", "1"))
                         else:
-                            inp.fill(user_data.get("experience", "6 months"))
+                            # LinkedIn skill fields (e.g. Data Visualization*, SQL*, ML*) ALWAYS require integer years
+                            inp.fill(user_data.get("experience_years", "1"))
                     elif any(w in context for w in ["salary", "ctc", "lpa", "package", "compensation", "remuneration", "pay"]):
                         is_current = any(w in context for w in ["current", "present", "existing", "drawn", "fixed", "today", "now"])
                         is_lpa = any(w in context for w in ["lpa", "lakh", "lac", "lakhs", "lacs"])
