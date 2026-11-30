@@ -73,30 +73,46 @@ class NaukriApplier:
             self.playwright = None
         print("🛑 [Naukri] Browser session closed.")
 
-    def check_login_status(self):
+    def ensure_login(self):
         """
-        Verify if the user is logged into Naukri.
+        Verify if the user is logged into Naukri; if not, open login page and pause.
         """
         self.start_session()
-        self.page.goto("https://www.naukri.com/mnjuser/homepage", timeout=20000, wait_until="domcontentloaded")
-        self.page.wait_for_timeout(3000)
+        try:
+            self.page.goto("https://www.naukri.com/mnjuser/homepage", timeout=20000, wait_until="domcontentloaded")
+            self.page.wait_for_timeout(2500)
+        except Exception:
+            pass
         
-        # Check for profile indicator or login button
         login_btn = self.page.query_selector("a#login_Layer, a:has-text('Login')")
         profile_elem = self.page.query_selector(".view-profile-wrapper, .nI-gNb-drawer__icon, a[href*='/mnjuser/profile']")
         
-        if profile_elem or not login_btn:
-            print("✅ [Naukri] Logged in successfully!")
+        if not profile_elem and login_btn:
+            print("\n" + "="*65)
+            print("🔐 NAUKRI LOGIN REQUIRED")
+            print("👉 Open Chrome window mein apna Naukri account login karein.")
+            print("👉 Login hone ke baad terminal mein ENTER dabayein.")
+            print("="*65 + "\n")
+            self.page.goto("https://www.naukri.com/nlogin/login", timeout=20000, wait_until="domcontentloaded")
+            try:
+                input("👉 Login complete hone par yahan ENTER dabayein: ")
+            except (KeyboardInterrupt, EOFError):
+                pass
+            print("✅ Continuing with Naukri session...")
             return True
         else:
-            print("⚠️ [Naukri] Not logged in. Please log in to your Naukri account in the browser.")
-            return False
+            print("✅ [Naukri] Logged in successfully!")
+            return True
+
+    def check_login_status(self):
+        return self.ensure_login()
 
     def apply_all_on_search_page(self, search_url, user_data, max_apply_per_page=10):
         """
         Search and apply for jobs on Naukri with 100% Free Guarantee.
         """
         self.start_session()
+        self.ensure_login()
         print(f"\n🔍 [Naukri] Opening: {search_url}")
         
         try:
