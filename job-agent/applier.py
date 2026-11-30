@@ -1121,9 +1121,18 @@ class JobApplier:
                     except:
                         pass
 
+                    # Helper to get full context of a radio button
+                    def get_rad_text(r_btn):
+                        r_id = r_btn.get_attribute("id") or ""
+                        r_val = (r_btn.get_attribute("value") or "").lower()
+                        r_aria = (r_btn.get_attribute("aria-label") or "").lower()
+                        lbl = page.query_selector(f"label[for='{r_id}']")
+                        lbl_t = (lbl.inner_text().lower() if lbl else "")
+                        return f"{r_val} {r_aria} {lbl_t}".strip()
+
                     # Sponsorship / Visa question -> Answer "No"
                     if any(w in parent_text for w in ["sponsor", "visa", "immigration"]):
-                        no_radio = next((rad for rad in group if (rad.get_attribute("value") or "").lower() == "no"), None)
+                        no_radio = next((rad for rad in group if "no" in get_rad_text(rad).split() or "not" in get_rad_text(rad).split()), None)
                         if no_radio:
                             try:
                                 no_radio.check(force=True)
@@ -1133,7 +1142,7 @@ class JobApplier:
 
                     # Disability / Veteran / Demographic question -> Answer "Decline" or "No"
                     if any(w in parent_text for w in ["disability", "veteran", "gender", "race", "ethnicity"]):
-                        dec_radio = next((rad for rad in group if any(d in (rad.get_attribute("value") or "").lower() for d in ["decline", "wish", "no"])), None)
+                        dec_radio = next((rad for rad in group if any(d in get_rad_text(rad) for d in ["decline", "wish", "prefer not", "no"])), None)
                         if dec_radio:
                             try:
                                 dec_radio.check(force=True)
@@ -1142,7 +1151,7 @@ class JobApplier:
                             continue
 
                     # Qualification / Willingness / Authorization question -> Answer "Yes"
-                    yes_radio = next((rad for rad in group if (rad.get_attribute("value") or "").lower() == "yes"), None)
+                    yes_radio = next((rad for rad in group if "yes" in get_rad_text(rad).split() or "authorized" in get_rad_text(rad)), None)
                     if yes_radio:
                         try:
                             yes_radio.check(force=True)
@@ -1167,8 +1176,11 @@ class JobApplier:
                         chk_id = chk.get_attribute("id") or ""
                         label = page.query_selector(f"label[for='{chk_id}']")
                         label_text = label.inner_text().lower() if label else ""
-                        # Auto-check terms, agreement, or consent checkboxes
-                        if any(w in label_text for w in ["agree", "consent", "terms", "policy", "acknowledge", "certify", "confirm"]):
+                        chk_aria = (chk.get_attribute("aria-label") or "").lower()
+                        chk_name = (chk.get_attribute("name") or "").lower()
+                        c_text = f"{label_text} {chk_aria} {chk_name}"
+                        # Auto-check terms, agreement, or consent checkboxes, or mandatory checkboxes
+                        if any(w in c_text for w in ["agree", "consent", "terms", "policy", "acknowledge", "certify", "confirm", "understand", "certifies", "i have", "i authorize"]):
                             try:
                                 chk.check(force=True)
                             except:
