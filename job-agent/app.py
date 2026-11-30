@@ -65,6 +65,9 @@ def run_agent():
                     "city": "Haryana",
                     "state": "Haryana",
                     "postal_code": "136118",
+                    "experience": "6 months",
+                    "experience_months": "6",
+                    "experience_years": "1",
                     "cover_letter": cover_letter
                 }
 

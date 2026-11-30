@@ -215,10 +215,11 @@ class JobApplier:
                 try:
                     tag = inp.evaluate("el => el.tagName.toLowerCase()")
                     t = (inp.get_attribute("type") or "").lower()
+                    aria = (inp.get_attribute("aria-label") or "").lower()
                     if tag == "textarea":
                         inp.fill("Yes, I have relevant experience.")
                     elif t in ["text", "number"]:
-                        inp.fill("2")
+                        inp.fill("6" if "month" in aria else "1")
                     elif t in ["radio", "checkbox"]:
                         inp.check(force=True)
                 except:
@@ -238,12 +239,18 @@ class JobApplier:
                     for inp in inps:
                         t = (inp.get_attribute("type") or "").lower()
                         tag = inp.evaluate("el => el.tagName.toLowerCase()")
+                        aria = (inp.get_attribute("aria-label") or "").lower()
+                        p_text = (parent.inner_text() or "").lower()
+                        has_month = "month" in aria or "month" in p_text
                         if tag == "textarea":
                             inp.fill("Yes, I have extensive relevant experience.")
                         elif "number" in err_text or "whole number" in err_text or t == "number":
-                            inp.fill("2")
+                            inp.fill("6" if has_month else "1")
                         elif t == "text":
-                            inp.fill("2" if any(w in err_text for w in ["number", "digit", "decimal", "range", "between"]) else "Yes")
+                            if any(w in err_text for w in ["number", "digit", "decimal", "range", "between"]):
+                                inp.fill("6" if has_month else "1")
+                            else:
+                                inp.fill("6 months" if any(w in p_text for w in ["experience", "exp"]) else "Yes")
                         elif t in ["radio", "checkbox"]:
                             inp.check(force=True)
                         elif tag == "select":
@@ -949,15 +956,24 @@ class JobApplier:
 
                     is_num = (inp.get_attribute("type") or "").lower() == "number" or "number" in (inp.get_attribute("inputmode") or "")
 
-                    if any(w in context for w in [
-                        "year", "experience", "exp", "scale", "rating", "score",
+                    has_month = any(w in context for w in ["month", "months"])
+                    has_exp = any(w in context for w in [
+                        "year", "experience", "exp", "scale", "rating", "score", "tenure", "duration",
                         "python", "react", "sql", "aws", "node", "fastapi", "django",
                         "java", "javascript", "typescript", "c++", "c#", "golang",
                         "machine learning", "data", "ml", "ai", "docker", "kubernetes",
                         "git", "linux", "cloud", "api", "rest", "backend", "frontend",
                         "html", "css", "vue", "angular", "spark", "hadoop", "pandas"
-                    ]):
-                        inp.fill("2")
+                    ])
+
+                    # 1. Experience & Skill Duration Fields
+                    if has_exp:
+                        if has_month:
+                            inp.fill(user_data.get("experience_months", "6"))
+                        elif is_num or any(w in context for w in ["year", "scale", "rating", "score", "whole number", "between 0 and 99", "range"]):
+                            inp.fill(user_data.get("experience_years", "1"))
+                        else:
+                            inp.fill(user_data.get("experience", "6 months"))
                     elif any(w in context for w in ["salary", "ctc", "lpa", "package", "compensation", "remuneration"]):
                         inp.fill("600000")
                     elif any(w in context for w in ["notice", "period", "days"]):
@@ -985,7 +1001,7 @@ class JobApplier:
                     elif any(w in context for w in ["yes", "no", "comfortable", "authorized", "commute", "willing", "eligible", "relocate", "hybrid", "onsite"]):
                         inp.fill("Yes")
                     else:
-                        inp.fill("2" if is_num else "Yes")
+                        inp.fill("1" if is_num else "Yes")
                 except:
                     pass
 
@@ -1077,7 +1093,7 @@ class JobApplier:
                 except:
                     pass
 
-            # --- 9. Dropdowns & Custom Comboboxes (India-First) ---
+            # --- 9. Dropdowns & Custom Comboboxes (India-First & Experience) ---
             dropdowns = page.query_selector_all("select")
             for dropdown in dropdowns:
                 try:
@@ -1098,7 +1114,27 @@ class JobApplier:
                     if selected:
                         continue
 
-                    # Step B: Otherwise pick first valid non-placeholder option
+                    # Step B: If this dropdown asks about Experience, select 6 months / 0-1 years option
+                    d_id = dropdown.get_attribute("id") or ""
+                    d_name = dropdown.get_attribute("name") or ""
+                    d_aria = (dropdown.get_attribute("aria-label") or "").lower()
+                    d_label = page.query_selector(f"label[for='{d_id}']")
+                    d_lbl_text = (d_label.inner_text() if d_label else "").lower()
+                    d_ctx = f"{d_id} {d_name} {d_aria} {d_lbl_text}"
+
+                    if any(w in d_ctx for w in ["experience", "exp", "tenure", "total"]):
+                        for opt in options:
+                            t = opt.inner_text().lower()
+                            val = opt.get_attribute("value") or ""
+                            if any(k in t for k in ["6 month", "0-1", "0 - 1", "0 to 1", "less than 1", "< 1", "<1", "fresher", "entry", "1 year"]):
+                                dropdown.select_option(value=val)
+                                selected = True
+                                break
+
+                    if selected:
+                        continue
+
+                    # Step C: Otherwise pick first valid non-placeholder option
                     for opt in options:
                         val = opt.get_attribute("value") or ""
                         text = opt.inner_text().lower()
@@ -1108,7 +1144,7 @@ class JobApplier:
                 except:
                     pass
 
-            # Custom Artdeco comboboxes (Search India first)
+            # Custom Artdeco comboboxes (Search India first, or Experience options)
             comboboxes = page.query_selector_all("div[role='combobox'], input[role='combobox']")
             for combo in comboboxes:
                 try:
@@ -1132,6 +1168,15 @@ class JobApplier:
                         in_opt = page.query_selector("div[role='option']:has-text('India'), li[role='option']:has-text('India')")
                         if in_opt:
                             in_opt.click()
+                            continue
+
+                    # If it's an Experience combobox
+                    if any(w in c_ctx for w in ["experience", "exp", "tenure"]):
+                        combo.click()
+                        time.sleep(0.3)
+                        exp_opt = page.query_selector("div[role='option']:has-text('6 month'), li[role='option']:has-text('6 month'), div[role='option']:has-text('0-1'), li[role='option']:has-text('0-1'), div[role='option']:has-text('1 year'), li[role='option']:has-text('1 year')")
+                        if exp_opt:
+                            exp_opt.click()
                             continue
 
                     combo.click()
