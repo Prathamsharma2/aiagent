@@ -985,27 +985,45 @@ class JobApplier:
                             else:
                                 inp.fill(user_data.get("expected_salary", "1200000"))
                     elif any(w in context for w in ["notice", "period", "days"]):
-                        inp.fill("30")
+                        inp.fill(user_data.get("notice_period", "15"))
                     elif any(w in context for w in ["linkedin", "profile"]):
-                        inp.fill("https://www.linkedin.com/in/prathamsharma2")
+                        inp.fill(user_data.get("linkedin_url", "https://www.linkedin.com/in/prathamsharma2"))
                     elif any(w in context for w in ["github", "git"]):
-                        inp.fill("https://github.com/Prathamsharma2")
+                        inp.fill(user_data.get("github_url", "https://github.com/Prathamsharma2"))
                     elif any(w in context for w in ["website", "portfolio", "url"]):
-                        inp.fill("https://github.com/Prathamsharma2")
+                        inp.fill(user_data.get("portfolio_url", "https://github.com/Prathamsharma2"))
                     elif any(w in context for w in ["country", "nation", "citizenship"]):
-                        inp.fill("India")
+                        inp.fill(user_data.get("country", "India"))
                     elif any(w in context for w in ["nationality"]):
-                        inp.fill("Indian")
+                        inp.fill(user_data.get("nationality", "Indian"))
                     elif any(w in context for w in ["state", "province"]):
-                        inp.fill("Haryana")
+                        inp.fill(user_data.get("state", "Haryana"))
                     elif any(w in context for w in ["city", "town"]):
-                        inp.fill("Gurugram")
+                        inp.fill(user_data.get("city", "Haryana"))
                     elif any(w in context for w in ["zip", "postal", "pin"]):
-                        inp.fill("136118")
+                        inp.fill(user_data.get("postal_code", "136118"))
                     elif any(w in context for w in ["location", "address"]):
-                        inp.fill("Haryana, India")
+                        inp.fill(user_data.get("address", "Haryana, India"))
+                    # Education (from Resume: Chitkara University, Bachelor of Engineering, Computer Science, 2023-2026)
+                    elif any(w in context for w in ["school", "university", "college", "institution", "academy"]):
+                        inp.fill(user_data.get("university", "Chitkara University"))
+                    elif any(w in context for w in ["degree", "qualification"]) and not any(w in context for w in ["agree"]):
+                        inp.fill(user_data.get("degree", "Bachelor of Engineering"))
+                    elif any(w in context for w in ["field of study", "major", "stream", "branch", "specialization"]):
+                        inp.fill(user_data.get("field_of_study", "Computer Science"))
+                    elif any(w in context for w in ["graduation", "completion year", "end year", "graduating", "to year", "attended to"]):
+                        inp.fill(user_data.get("edu_end_year", "2026"))
+                    elif any(w in context for w in ["start year", "from year", "attended from"]):
+                        inp.fill(user_data.get("edu_start_year", "2023"))
+                    # Work Experience (from Resume: Quikry / SkyBrisk)
+                    elif any(w in context for w in ["employer", "organization", "most recent company", "current company", "previous company"]):
+                        inp.fill(user_data.get("current_company", "Quikry"))
+                    elif any(w in context for w in ["company"]) and not any(w in context for w in ["about", "size"]):
+                        inp.fill(user_data.get("current_company", "Quikry"))
+                    elif any(w in context for w in ["designation", "job title", "current title", "recent title", "role title"]):
+                        inp.fill(user_data.get("current_title", "Software Engineer"))
                     elif any(w in context for w in ["gpa", "percentage", "cgpa", "grade", "marks"]):
-                        inp.fill("8.5")
+                        inp.fill(user_data.get("gpa", "8.5"))
                     elif any(w in context for w in ["yes", "no", "comfortable", "authorized", "commute", "willing", "eligible", "relocate", "hybrid", "onsite"]):
                         inp.fill("Yes")
                     else:
@@ -1165,7 +1183,33 @@ class JobApplier:
                     if selected:
                         continue
 
-                    # Step D: Otherwise pick first valid non-placeholder option
+                    # Step D: If this dropdown asks about Education / Degree
+                    if any(w in d_ctx for w in ["degree", "education", "qualification", "highest"]):
+                        for opt in options:
+                            t = opt.inner_text().lower()
+                            val = opt.get_attribute("value") or ""
+                            if any(k in t for k in ["bachelor", "undergraduate", "b.e", "b.tech", "engineering", "graduate"]):
+                                dropdown.select_option(value=val)
+                                selected = True
+                                break
+
+                    if selected:
+                        continue
+
+                    # Step E: If this dropdown asks about Graduation / End Year
+                    if any(w in d_ctx for w in ["graduation", "completion", "end year", "to year"]):
+                        for opt in options:
+                            t = opt.inner_text().lower()
+                            val = opt.get_attribute("value") or ""
+                            if "2026" in t or "2026" in val:
+                                dropdown.select_option(value=val)
+                                selected = True
+                                break
+
+                    if selected:
+                        continue
+
+                    # Step F: Otherwise pick first valid non-placeholder option
                     for opt in options:
                         val = opt.get_attribute("value") or ""
                         text = opt.inner_text().lower()
@@ -1175,7 +1219,7 @@ class JobApplier:
                 except:
                     pass
 
-            # Custom Artdeco comboboxes (Search India first, or Experience/Salary options)
+            # Custom Artdeco comboboxes (Search India first, or Experience/Salary/Education options)
             comboboxes = page.query_selector_all("div[role='combobox'], input[role='combobox']")
             for combo in comboboxes:
                 try:
@@ -1221,6 +1265,54 @@ class JobApplier:
                             sal_opt = page.query_selector("div[role='option']:has-text('12'), li[role='option']:has-text('12'), div[role='option']:has-text('10-15'), li[role='option']:has-text('10-15')")
                         if sal_opt:
                             sal_opt.click()
+                            continue
+
+                    # If it's a University / School combobox
+                    if any(w in c_ctx for w in ["university", "school", "college", "institution"]):
+                        combo.click()
+                        time.sleep(0.3)
+                        if hasattr(combo, 'fill'):
+                            combo.fill(user_data.get("university", "Chitkara University"))
+                            time.sleep(0.4)
+                        uni_opt = page.query_selector("div[role='option']:has-text('Chitkara'), li[role='option']:has-text('Chitkara')")
+                        if uni_opt:
+                            uni_opt.click()
+                            continue
+
+                    # If it's a Degree combobox
+                    if any(w in c_ctx for w in ["degree", "qualification"]):
+                        combo.click()
+                        time.sleep(0.3)
+                        if hasattr(combo, 'fill'):
+                            combo.fill(user_data.get("degree", "Bachelor of Engineering"))
+                            time.sleep(0.4)
+                        deg_opt = page.query_selector("div[role='option']:has-text('Bachelor'), li[role='option']:has-text('Bachelor')")
+                        if deg_opt:
+                            deg_opt.click()
+                            continue
+
+                    # If it's a Field of Study combobox
+                    if any(w in c_ctx for w in ["field of study", "major", "stream"]):
+                        combo.click()
+                        time.sleep(0.3)
+                        if hasattr(combo, 'fill'):
+                            combo.fill(user_data.get("field_of_study", "Computer Science"))
+                            time.sleep(0.4)
+                        fos_opt = page.query_selector("div[role='option']:has-text('Computer Science'), li[role='option']:has-text('Computer Science')")
+                        if fos_opt:
+                            fos_opt.click()
+                            continue
+
+                    # If it's a Company / Employer combobox
+                    if any(w in c_ctx for w in ["company", "employer"]):
+                        combo.click()
+                        time.sleep(0.3)
+                        if hasattr(combo, 'fill'):
+                            combo.fill(user_data.get("current_company", "Quikry"))
+                            time.sleep(0.4)
+                        comp_opt = page.query_selector("div[role='option']:has-text('Quikry'), li[role='option']:has-text('Quikry')")
+                        if comp_opt:
+                            comp_opt.click()
                             continue
 
                     combo.click()

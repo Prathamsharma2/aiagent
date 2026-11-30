@@ -57,20 +57,52 @@ def run_agent():
                 cover_letter = cl_gen.generate(job['title'], "Company", job['desc'])
 
                 # ⬇️ APNI REAL INFO YAHAN BHAR DO ⬇️
+                # Real info extracted directly from Pratham Sharma's Resume
                 user_data = {
                     "name": "Pratham Sharma",
+                    "first_name": "Pratham",
+                    "last_name": "Sharma",
                     "email": "kkrpratham33@gmail.com",
                     "phone": "7988105180",
                     "country": "India",
                     "city": "Haryana",
                     "state": "Haryana",
                     "postal_code": "136118",
+                    "address": "Haryana, India",
+                    "linkedin_url": "https://www.linkedin.com/in/prathamsharma2",
+                    "github_url": "https://github.com/Prathamsharma2",
+                    "portfolio_url": "https://github.com/Prathamsharma2",
+
+                    # Education (from Resume: Chitkara University, B.E. Computer Science, 2023-2026)
+                    "university": "Chitkara University",
+                    "degree": "Bachelor of Engineering",
+                    "field_of_study": "Computer Science",
+                    "edu_start_year": "2023",
+                    "edu_start_month": "May",
+                    "edu_end_year": "2026",
+                    "edu_end_month": "August",
+                    "gpa": "8.5",
+
+                    # Work Experience (from Resume: Quikry / SkyBrisk)
+                    "current_company": "Quikry",
+                    "current_title": "Software Engineer",
+                    "ds_company": "SkyBrisk",
+                    "ds_title": "Data Science Intern",
+                    "work_start_year": "2025",
+                    "work_start_month": "April",
+
+                    # Experience Duration
                     "experience": "6 months",
                     "experience_months": "6",
                     "experience_years": "1",
+
+                    # Salary & Notice Period
                     "current_salary": "0",
                     "expected_salary": "1200000",
                     "expected_salary_lpa": "12",
+                    "notice_period": "15",
+                    "notice_period_days": "15",
+
                     "cover_letter": cover_letter
                 }
 
