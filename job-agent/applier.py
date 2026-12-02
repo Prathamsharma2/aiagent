@@ -7,6 +7,7 @@ import json
 from cover_letter import CoverLetterGenerator
 from resume_router import ResumeRouter
 from free_guard import FreeGuard
+from question_answerer import QuestionAnswerer
 
 class JobApplier:
     def __init__(self, use_tor=False, cover_letter_gen=None, resume_router=None):
@@ -14,6 +15,7 @@ class JobApplier:
         self.playwright = None
         self.browser_context = None
         self.page = None
+        self.owns_session = True
         self.cl_gen = cover_letter_gen or CoverLetterGenerator()
         self.resume_router = resume_router or ResumeRouter()
 
@@ -46,6 +48,17 @@ class JobApplier:
         except Exception as e:
             print(f"⚠️ Error saving applied job id: {e}")
 
+    def attach_shared_session(self, browser_context, page=None):
+        """Attach an already-running shared Playwright browser context and tab."""
+        self.browser_context = browser_context
+        self.page = page or (browser_context.pages[0] if browser_context.pages else browser_context.new_page())
+        self.owns_session = False
+        try:
+            Stealth().apply_stealth_sync(self.page)
+        except Exception:
+            pass
+        self.ensure_login()
+
     def start_session(self, headless=False):
         """Starts a persistent browser session and keeps it open."""
         if self.browser_context:
@@ -53,6 +66,7 @@ class JobApplier:
 
         if not self.playwright:
             self.playwright = sync_playwright().start()
+        self.owns_session = True
         
         session_dir = os.path.join(self.data_dir, "browser_session")
         import glob
@@ -69,6 +83,7 @@ class JobApplier:
         self.browser_context = self.playwright.chromium.launch_persistent_context(
             user_data_dir=session_dir,
             headless=headless,
+            channel="chrome",
             args=browser_args,
             user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         )
@@ -226,103 +241,199 @@ class JobApplier:
         except Exception as e:
             print(f"  ⚠️ Error dismissing modal: {e}")
 
-    def _smart_handle_validation_errors(self, page, user_data):
+    def _get_active_modal(self, page):
+        """Returns the visible LinkedIn Easy Apply dialog element, or page as fallback."""
+        for sel in [".jobs-easy-apply-modal", "div[role='dialog']", "[data-test-modal]"]:
+            try:
+                el = page.query_selector(sel)
+                if el and el.is_visible():
+                    return el
+            except Exception:
+                pass
+        return page
+
+    def _extract_question_for_element(self, page, elem):
+        """Extracts clean label/question text for a form element without error strings."""
+        try:
+            raw = elem.evaluate('''el => {
+                let parts = [];
+                if (el.id) {
+                    const lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+                    if (lbl && lbl.innerText) parts.push(lbl.innerText);
+                }
+                if (el.labels && el.labels.length > 0) {
+                    for (const l of el.labels) {
+                        if (l.innerText) parts.push(l.innerText);
+                    }
+                }
+                const wrapper = el.closest('.fb-dash-form-element, .jobs-easy-apply-form-section__grouping, .artdeco-text-input, fieldset');
+                if (wrapper) {
+                    const legend = wrapper.querySelector('legend, .fb-dash-form-element__label, span[aria-hidden="true"], label');
+                    if (legend && legend.innerText) parts.push(legend.innerText);
+                    const clone = wrapper.cloneNode(true);
+                    clone.querySelectorAll('.artdeco-inline-feedback, [data-test-form-builder-error], option').forEach(n => n.remove());
+                    if (clone.innerText) parts.push(clone.innerText);
+                }
+                parts.push(el.getAttribute('aria-label') || '');
+                parts.push(el.getAttribute('placeholder') || '');
+                parts.push(el.getAttribute('name') || '');
+                return parts.join(' | ');
+            }''')
+            return QuestionAnswerer.clean_question_text(raw)
+        except Exception:
+            aria = (elem.get_attribute("aria-label") or "").strip()
+            ph = (elem.get_attribute("placeholder") or "").strip()
+            return QuestionAnswerer.clean_question_text(f"{aria} {ph}")
+
+    def _select_choice_input(self, page, input_elem):
+        """Reliably checks a LinkedIn radio or checkbox by clicking its <label> and verifying state."""
+        try:
+            if input_elem.is_checked():
+                return True
+        except Exception:
+            pass
+
+        # 1. Try clicking the associated <label> (Ember/React listens on label click!)
+        try:
+            lbl_handle = input_elem.evaluate_handle('''el => {
+                if (el.labels && el.labels.length > 0) return el.labels[0];
+                if (el.id) {
+                    const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+                    if (l) return l;
+                }
+                return el.closest('label');
+            }''')
+            lbl_el = lbl_handle.as_element() if lbl_handle else None
+            if lbl_el:
+                try:
+                    lbl_el.scroll_into_view_if_needed(timeout=1500)
+                except Exception:
+                    pass
+                try:
+                    lbl_el.click(timeout=1500, force=True)
+                except Exception:
+                    lbl_el.evaluate("el => el.click()")
+                time.sleep(0.15)
+        except Exception:
+            pass
+
+        try:
+            if input_elem.is_checked():
+                return True
+        except Exception:
+            pass
+
+        # 2. Fallback: Playwright check + JS click + synthetic events
+        try:
+            input_elem.scroll_into_view_if_needed(timeout=1500)
+        except Exception:
+            pass
+        try:
+            input_elem.check(force=True, timeout=1500)
+        except Exception:
+            try:
+                input_elem.click(force=True, timeout=1500)
+            except Exception:
+                pass
+        try:
+            if not input_elem.is_checked():
+                input_elem.evaluate('''el => {
+                    el.click();
+                    if (!el.checked) el.checked = true;
+                    el.dispatchEvent(new Event('input', {bubbles: true}));
+                    el.dispatchEvent(new Event('change', {bubbles: true}));
+                }''')
+            return input_elem.is_checked()
+        except Exception:
+            return False
+
+    def _smart_handle_validation_errors(self, page, user_data, job_context=None):
         """Finds fields that have validation error classes or missing inputs and auto-fills them."""
         try:
+            modal = self._get_active_modal(page)
             phone_val = (user_data.get("phone") or "7988105180").strip()
-            digits_target = re.sub(r'\D', '', phone_val)
 
             # 1. Elements marked invalid with aria-invalid="true"
-            for inp in page.query_selector_all("[aria-invalid='true']"):
+            for inp in modal.query_selector_all("[aria-invalid='true']"):
                 try:
                     tag = inp.evaluate("el => el.tagName.toLowerCase()")
                     t = (inp.get_attribute("type") or "").lower()
-                    aria = (inp.get_attribute("aria-label") or "").lower()
-                    inp_name = (inp.get_attribute("name") or "").lower()
-                    inp_id = (inp.get_attribute("id") or "").lower()
-                    ctx = f"{aria} {inp_name} {inp_id}"
+                    q_text = self._extract_question_for_element(page, inp)
 
-                    if any(w in ctx for w in ["phone", "mobile", "tel"]):
+                    if t in ["radio", "checkbox"]:
+                        self._select_choice_input(page, inp)
+                    elif tag == "select":
+                        opts = inp.query_selector_all("option")
+                        if len(opts) > 1:
+                            inp.select_option(index=1)
+                    else:
+                        is_num = (t == "number") or ("number" in (inp.get_attribute("inputmode") or ""))
+                        ans = QuestionAnswerer.answer_text_or_textarea(
+                            q_text, user_data, job_context=job_context,
+                            is_num=is_num, is_textarea=(tag == "textarea")
+                        )
                         inp.fill("")
-                        inp.fill(phone_val)
-                    elif tag == "textarea":
-                        inp.fill("Yes, I have relevant experience.")
-                    elif t in ["text", "number"]:
-                        inp.fill("6" if "month" in aria else "1")
-                    elif t in ["radio", "checkbox"]:
-                        inp.check(force=True)
-                except:
+                        inp.fill(ans)
+                except Exception:
                     pass
 
             # 2. LinkedIn inline feedback error messages
-            error_elements = page.query_selector_all(".artdeco-inline-feedback--error, [data-test-form-builder-error]")
+            error_elements = modal.query_selector_all(".artdeco-inline-feedback--error, [data-test-form-builder-error]")
             for err in error_elements:
                 try:
-                    err_text = (err.inner_text() or "").lower()
                     parent = err.query_selector(
                         "xpath=ancestor::div[contains(@class, 'fb-dash-form-element') or contains(@class, 'jobs-easy-apply-form-section') or contains(@class, 'artdeco-text-input')] | ancestor::fieldset"
                     ) or err.query_selector("xpath=..")
                     if not parent:
                         continue
                     inps = parent.query_selector_all("input, select, textarea")
+                    radios_in_err = [i for i in inps if (i.get_attribute("type") or "").lower() == "radio"]
+                    if radios_in_err and not any(r.is_checked() for r in radios_in_err):
+                        q_text = QuestionAnswerer.clean_question_text(parent.inner_text() or "")
+                        opt_texts = [self._extract_question_for_element(page, r) for r in radios_in_err]
+                        best_idx = QuestionAnswerer.choose_best_radio_option(q_text, opt_texts, job_context=job_context)
+                        self._select_choice_input(page, radios_in_err[best_idx])
+                        continue
+
                     for inp in inps:
                         t = (inp.get_attribute("type") or "").lower()
                         tag = inp.evaluate("el => el.tagName.toLowerCase()")
-                        aria = (inp.get_attribute("aria-label") or "").lower()
-                        p_text = (parent.inner_text() or "").lower()
-                        has_phone = any(w in aria or w in p_text or w in err_text for w in ["phone", "mobile", "contact number", "cell", "telephone"])
-                        has_month = "month" in aria or "month" in p_text
-
-                        if has_phone:
-                            inp.fill("")
-                            inp.fill(phone_val)
-                        elif tag == "textarea":
-                            inp.fill("Yes, I have extensive relevant experience.")
-                        elif t in ["number", "text"]:
-                            if any(w in p_text or w in aria for w in ["salary", "ctc"]):
-                                inp.fill(user_data.get("expected_salary", "1200000"))
-                            elif any(w in p_text or w in aria for w in ["notice"]):
-                                inp.fill(user_data.get("notice_period", "15"))
-                            elif any(w in p_text or w in aria for w in ["school", "university", "college"]):
-                                inp.fill(user_data.get("university", "Chitkara University"))
-                            elif any(w in p_text or w in aria for w in ["degree"]):
-                                inp.fill(user_data.get("degree", "Bachelor of Engineering"))
-                            elif any(w in p_text or w in aria for w in ["major", "study"]):
-                                inp.fill(user_data.get("field_of_study", "Computer Science"))
-                            elif any(w in p_text or w in aria for w in ["company", "employer"]):
-                                inp.fill(user_data.get("current_company", "Quikry"))
-                            else:
-                                # For skills or experience with error: ALWAYS an integer (6 for month, 1 for year)
-                                inp.fill("6" if has_month else "1")
-                        elif t in ["radio", "checkbox"]:
-                            inp.check(force=True)
-                        elif tag == "select":
+                        if t == "radio":
+                            continue
+                        if t == "checkbox":
+                            self._select_choice_input(page, inp)
+                            continue
+                        if tag == "select":
                             opts = inp.query_selector_all("option")
                             if len(opts) > 1:
                                 inp.select_option(index=1)
-                except:
+                            continue
+                        q_text = self._extract_question_for_element(page, inp)
+                        is_num = (t == "number") or ("number" in (inp.get_attribute("inputmode") or ""))
+                        ans = QuestionAnswerer.answer_text_or_textarea(
+                            q_text, user_data, job_context=job_context,
+                            is_num=is_num, is_textarea=(tag == "textarea")
+                        )
+                        inp.fill("")
+                        inp.fill(ans)
+                except Exception:
                     pass
 
-            # 3. Any unchecked radio buttons on the page
-            all_radios = page.query_selector_all("input[type='radio']")
-            seen_radio_names = set()
-            for r in all_radios:
+            # 3. Any unchecked radio buttons inside the modal
+            self._fill_radio_groups(page, modal, job_context=job_context)
+
+            # 4. Any unchecked required/consent checkboxes inside the modal
+            for chk in modal.query_selector_all("input[type='checkbox']"):
                 try:
-                    r_name = r.get_attribute("name") or ""
-                    if r_name and r_name not in seen_radio_names:
-                        seen_radio_names.add(r_name)
-                        group = [rad for rad in all_radios if rad.get_attribute("name") == r_name]
-                        if not any(rad.is_checked() for rad in group):
-                            yes_r = next((rad for rad in group if (rad.get_attribute("value") or "").lower() == "yes"), None)
-                            if yes_r:
-                                yes_r.check(force=True)
-                            elif group:
-                                group[0].check(force=True)
-                except:
+                    if not chk.is_checked():
+                        q_text = self._extract_question_for_element(page, chk).lower()
+                        if any(w in q_text for w in ["consent", "agree", "terms", "policy", "acknowledge", "certify", "confirm", "understand", "declare", "privacy", "sms", "authorize", "*"]):
+                            self._select_choice_input(page, chk)
+                except Exception:
                     pass
 
-            # 4. Unselected select dropdowns (India-first priority)
-            for sel in page.query_selector_all("select"):
+            # 5. Unselected select dropdowns (India-first priority)
+            for sel in modal.query_selector_all("select"):
                 try:
                     val = sel.input_value()
                     if not val or val == "Select an option" or val == "":
@@ -337,13 +448,13 @@ class JobApplier:
                                 break
                         if not selected_in and len(opts) > 1:
                             sel.select_option(index=1)
-                except:
+                except Exception:
                     pass
 
         except Exception as e:
             print(f"  ⚠️ Error recovery attempt: {e}")
 
-    def _fill_and_submit_modal(self, resume_path, user_data):
+    def _fill_and_submit_modal(self, resume_path, user_data, job_context=None):
         """
         Fills through the multi-step form and clicks submit.
         Includes anti-freeze guard: detects if stuck on the same step and auto-recovers.
@@ -455,7 +566,7 @@ class JobApplier:
             if current_text and current_text == previous_dialog_text:
                 stuck_step_count += 1
                 print(f"  ⚠️ Step did not advance (stuck check {stuck_step_count}/6)... applying self-healing...")
-                self._smart_handle_validation_errors(self.page, user_data)
+                self._smart_handle_validation_errors(self.page, user_data, job_context=job_context)
                 if stuck_step_count >= 6:
                     try:
                         self.page.screenshot(path="job-agent/data/last_stuck_form.png")
@@ -468,7 +579,7 @@ class JobApplier:
                 previous_dialog_text = current_text
 
             # Fill all fields on current step
-            self._fill_all_fields(self.page, user_data, resume_path)
+            self._fill_all_fields(self.page, user_data, resume_path, job_context=job_context)
             time.sleep(0.8)
 
             # 1. Submit application (final step)
@@ -570,7 +681,7 @@ class JobApplier:
 
             else:
                 # If no button found, attempt error recovery once
-                self._smart_handle_validation_errors(self.page, user_data)
+                self._smart_handle_validation_errors(self.page, user_data, job_context=job_context)
                 time.sleep(0.5)
 
         return False
@@ -618,6 +729,10 @@ class JobApplier:
         """
         if not self.browser_context:
             self.start_session()
+        try:
+            self.page.bring_to_front()
+        except Exception:
+            pass
 
         print(f"🚀 Navigating to: {search_url}")
         try:
@@ -877,7 +992,12 @@ class JobApplier:
                     ea_btn.click(force=True)
                 time.sleep(1)
 
-                submitted = self._fill_and_submit_modal(active_resume_path, job_user_data)
+                job_context = {
+                    "title": title,
+                    "company": company_name,
+                    "desc": job_desc,
+                }
+                submitted = self._fill_and_submit_modal(active_resume_path, job_user_data, job_context=job_context)
                 if submitted:
                     if jid != "unknown":
                         self.mark_job_applied(jid, title)
@@ -922,18 +1042,87 @@ class JobApplier:
                 pass
         return False
 
-    def _fill_all_fields(self, page, user_data, resume_path):
+    def _fill_radio_groups(self, page, modal, job_context=None):
+        """Groups all radio inputs in the active modal and selects the smartest option via label clicks."""
+        all_radios = modal.query_selector_all("input[type='radio']")
+        groups = []
+        seen_keys = set()
+
+        for r in all_radios:
+            try:
+                # Skip resume card selection radios (handled separately in step 10)
+                in_resume = r.evaluate("el => Boolean(el.closest('.jobs-document-upload__title, [data-test-document-card], .jobs-document-upload-redesign-card__container'))")
+                if in_resume:
+                    continue
+
+                r_name = r.get_attribute("name") or ""
+                if r_name:
+                    key = f"name:{r_name}"
+                else:
+                    key = r.evaluate('''el => {
+                        const fs = el.closest('fieldset, .fb-dash-form-element, .jobs-easy-apply-form-section__grouping');
+                        return fs ? ('text:' + (fs.innerText || '').slice(0, 60)) : ('id:' + (el.id || Math.random()));
+                    }''')
+
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+
+                if r_name:
+                    group = [rad for rad in all_radios if rad.get_attribute("name") == r_name]
+                else:
+                    group = [r]
+                groups.append(group)
+            except Exception:
+                continue
+
+        for group in groups:
+            try:
+                if any(rad.is_checked() for rad in group):
+                    continue
+
+                parent_text = ""
+                try:
+                    parent_text = group[0].evaluate('''el => {
+                        const p = el.closest('fieldset, .fb-dash-form-element, .jobs-easy-apply-form-section__grouping');
+                        if (!p) return '';
+                        const clone = p.cloneNode(true);
+                        clone.querySelectorAll('.artdeco-inline-feedback, [data-test-form-builder-error]').forEach(n => n.remove());
+                        return clone.innerText || '';
+                    }''')
+                except Exception:
+                    pass
+
+                opt_texts = []
+                for rad in group:
+                    try:
+                        opt_t = rad.evaluate('''el => {
+                            let lbl = (el.labels && el.labels[0]) || (el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null) || el.closest('label');
+                            return (lbl ? lbl.innerText : '') || el.getAttribute('aria-label') || el.value || '';
+                        }''')
+                    except Exception:
+                        opt_t = rad.get_attribute("value") or ""
+                    opt_texts.append((opt_t or "").strip())
+
+                best_idx = QuestionAnswerer.choose_best_radio_option(parent_text, opt_texts, job_context=job_context)
+                target = group[best_idx] if 0 <= best_idx < len(group) else group[0]
+                self._select_choice_input(page, target)
+            except Exception:
+                pass
+
+    def _fill_all_fields(self, page, user_data, resume_path, job_context=None):
         """
         Intelligently fills every field type in LinkedIn Easy Apply forms:
-        - Text & Number fields with contextual heuristics (experience, salary, notice, urls)
-        - Radio buttons with smart question understanding (visa/sponsorship -> No, qualifications -> Yes)
-        - Checkboxes (terms, agreements, data privacy)
+        - Text & Number fields & Textareas via QuestionAnswerer (job-aware & context-checked)
+        - Radio buttons with label clicks & smart question understanding
+        - Checkboxes (terms, agreements, data privacy, consent)
         - Native and custom dropdowns / comboboxes
         - Resume file upload & pre-uploaded resume selection
         """
         if not user_data:
             return
         try:
+            modal = self._get_active_modal(page)
             # --- 1. Country Code & Phone (India +91) ---
             phone_val = (user_data.get("phone") or "7988105180").strip()
             digits_target = re.sub(r'\D', '', phone_val)
@@ -1008,30 +1197,26 @@ class JobApplier:
                         page.fill(sel, user_data.get("email", "kkrpratham33@gmail.com"))
                     break
 
-            # --- 5. Text / Number Inputs (Years of experience, salary, URLs, etc.) ---
-            text_inputs = page.query_selector_all("input[type='text']:not([readonly]), input[type='number']:not([readonly])")
-            for inp in text_inputs:
+            # --- 5 & 6. Text / Number Inputs & Textareas (Unified Job-Aware Answering) ---
+            text_and_area_inputs = modal.query_selector_all(
+                "input[type='text']:not([readonly]), input[type='number']:not([readonly]), textarea:not([readonly])"
+            )
+            for inp in text_and_area_inputs:
                 try:
                     if not inp.is_visible():
                         continue
 
-                    # Contextual label analysis
-                    label_text = ""
-                    inp_id = inp.get_attribute("id") or ""
-                    if inp_id:
-                        label = page.query_selector(f"label[for='{inp_id}']")
-                        if label:
-                            label_text = label.inner_text().lower()
+                    tag = inp.evaluate("el => el.tagName.toLowerCase()")
+                    is_textarea = (tag == "textarea")
+                    inp_type = (inp.get_attribute("type") or "").lower()
+                    is_num = (inp_type == "number") or ("number" in (inp.get_attribute("inputmode") or ""))
 
-                    aria_label = (inp.get_attribute("aria-label") or "").lower()
-                    placeholder = (inp.get_attribute("placeholder") or "").lower()
-                    inp_name = (inp.get_attribute("name") or "").lower()
-                    context = f"{label_text} {aria_label} {placeholder} {inp_name}"
-
+                    q_text = self._extract_question_for_element(page, inp)
+                    q_lower = q_text.lower()
                     val = inp.input_value() or ""
 
-                    # Check if this input is a phone/mobile input FIRST
-                    is_phone = any(w in context for w in ["phone", "mobile", "contact number", "cell", "telephone", "whatsapp"])
+                    # Check phone FIRST even if partially pre-filled with '+91'
+                    is_phone = any(w in q_lower for w in ["phone", "mobile", "contact number", "cell", "telephone", "whatsapp"])
                     if is_phone:
                         val_digits = re.sub(r'\D', '', val)
                         if digits_target not in val_digits or len(val_digits) < 10:
@@ -1040,186 +1225,50 @@ class JobApplier:
                             print(f"  📞 Filled complete phone number: {phone_val}")
                         continue
 
-                    if val.strip():
-                        continue  # Already filled
+                    # Detect if field already has an error OR obviously wrong value (e.g. long text in a CTC field)
+                    is_invalid = (inp.get_attribute("aria-invalid") or "").lower() == "true"
+                    is_short_factual = any(w in q_lower for w in ["ctc", "salary", "notice", "years of", "cgpa", "gpa"]) and not QuestionAnswerer.is_open_ended_question(q_lower, is_textarea=is_textarea)
+                    has_wrong_long_val = is_short_factual and len(val.strip()) > 35
 
-                    is_num = (inp.get_attribute("type") or "").lower() == "number" or "number" in (inp.get_attribute("inputmode") or "")
+                    if val.strip() and not is_invalid and not has_wrong_long_val:
+                        continue  # Already properly filled
 
-                    has_month = any(w in context for w in ["month", "months"])
-                    has_exp = any(w in context for w in [
-                        "year", "experience", "exp", "scale", "rating", "score", "tenure", "duration",
-                        "python", "react", "sql", "aws", "node", "fastapi", "django",
-                        "java", "javascript", "typescript", "c++", "c#", "golang",
-                        "machine learning", "data", "ml", "ai", "docker", "kubernetes",
-                        "git", "linux", "cloud", "api", "rest", "backend", "frontend",
-                        "html", "css", "vue", "angular", "spark", "hadoop", "pandas",
-                        "visualization", "deep learning", "nlp", "framework", "frameworks",
-                        "algorithm", "algorithms", "tableau", "powerbi", "excel", "nosql",
-                        "scikit", "numpy", "tensorflow", "pytorch", "keras", "opencv", "llm", "genai"
-                    ])
-
-                    # 1. Experience & Skill Duration Fields (Always a clean integer)
-                    if has_exp:
-                        if has_month:
-                            inp.fill(user_data.get("experience_months", "6"))
-                        else:
-                            # LinkedIn skill fields (e.g. Data Visualization*, SQL*, ML*) ALWAYS require integer years
-                            inp.fill(user_data.get("experience_years", "1"))
-                    elif any(w in context for w in ["salary", "ctc", "lpa", "package", "compensation", "remuneration", "pay"]):
-                        is_current = any(w in context for w in ["current", "present", "existing", "drawn", "fixed", "today", "now"])
-                        is_lpa = any(w in context for w in ["lpa", "lakh", "lac", "lakhs", "lacs"])
-                        if is_current:
-                            inp.fill(user_data.get("current_salary", "0"))
-                        else:
-                            if is_lpa:
-                                inp.fill(user_data.get("expected_salary_lpa", "12"))
-                            else:
-                                inp.fill(user_data.get("expected_salary", "1200000"))
-                    elif any(w in context for w in ["notice", "period", "days"]):
-                        inp.fill(user_data.get("notice_period", "15"))
-                    elif any(w in context for w in ["linkedin", "profile"]):
-                        inp.fill(user_data.get("linkedin_url", "https://www.linkedin.com/in/prathamsharma2"))
-                    elif any(w in context for w in ["github", "git"]):
-                        inp.fill(user_data.get("github_url", "https://github.com/Prathamsharma2"))
-                    elif any(w in context for w in ["website", "portfolio", "url"]):
-                        inp.fill(user_data.get("portfolio_url", "https://github.com/Prathamsharma2"))
-                    elif any(w in context for w in ["country", "nation", "citizenship"]):
-                        inp.fill(user_data.get("country", "India"))
-                    elif any(w in context for w in ["nationality"]):
-                        inp.fill(user_data.get("nationality", "Indian"))
-                    elif any(w in context for w in ["state", "province"]):
-                        inp.fill(user_data.get("state", "Haryana"))
-                    elif any(w in context for w in ["city", "town"]):
-                        inp.fill(user_data.get("city", "Haryana"))
-                    elif any(w in context for w in ["zip", "postal", "pin"]):
-                        inp.fill(user_data.get("postal_code", "136118"))
-                    elif any(w in context for w in ["location", "address"]):
-                        inp.fill(user_data.get("address", "Haryana, India"))
-                    # Education (from Resume: Chitkara University, Bachelor of Engineering, Computer Science, 2023-2026)
-                    elif any(w in context for w in ["school", "university", "college", "institution", "academy"]):
-                        inp.fill(user_data.get("university", "Chitkara University"))
-                    elif any(w in context for w in ["degree", "qualification"]) and not any(w in context for w in ["agree"]):
-                        inp.fill(user_data.get("degree", "Bachelor of Engineering"))
-                    elif any(w in context for w in ["field of study", "major", "stream", "branch", "specialization"]):
-                        inp.fill(user_data.get("field_of_study", "Computer Science"))
-                    elif any(w in context for w in ["graduation", "completion year", "end year", "graduating", "to year", "attended to"]):
-                        inp.fill(user_data.get("edu_end_year", "2026"))
-                    elif any(w in context for w in ["start year", "from year", "attended from"]):
-                        inp.fill(user_data.get("edu_start_year", "2023"))
-                    # Work Experience (from Resume: Quikry / SkyBrisk)
-                    elif any(w in context for w in ["employer", "organization", "most recent company", "current company", "previous company"]):
-                        inp.fill(user_data.get("current_company", "Quikry"))
-                    elif any(w in context for w in ["company"]) and not any(w in context for w in ["about", "size"]):
-                        inp.fill(user_data.get("current_company", "Quikry"))
-                    elif any(w in context for w in ["designation", "job title", "current title", "recent title", "role title"]):
-                        inp.fill(user_data.get("current_title", "Software Engineer"))
-                    elif any(w in context for w in ["gpa", "percentage", "cgpa", "grade", "marks"]):
-                        inp.fill(user_data.get("gpa", "8.5"))
-                    elif any(w in context for w in ["yes", "no", "comfortable", "authorized", "commute", "willing", "eligible", "relocate", "hybrid", "onsite"]):
-                        inp.fill("Yes")
-                    else:
-                        inp.fill("1" if is_num else "Yes")
-                except:
+                    ans = QuestionAnswerer.answer_text_or_textarea(
+                        q_text,
+                        user_data,
+                        job_context=job_context,
+                        is_num=is_num,
+                        is_textarea=is_textarea,
+                    )
+                    inp.fill("")
+                    inp.fill(ans)
+                    if is_textarea or QuestionAnswerer.is_open_ended_question(q_lower, is_textarea=is_textarea):
+                        short_q = q_text.split("|")[0].strip()[:45]
+                        short_a = ans.replace("\n", " ")[:60]
+                        print(f"  💬 Answered '{short_q}': '{short_a}'")
+                except Exception:
                     pass
 
-            # --- 6. Textarea (Cover Letter / Additional Questions) ---
-            textareas = page.query_selector_all("textarea")
-            for ta in textareas:
-                try:
-                    if ta.is_visible():
-                        val = ta.input_value() or ""
-                        if not val.strip():
-                            ta.fill(user_data.get("cover_letter", "I am excited to apply for this role and look forward to contributing."))
-                except:
-                    pass
+            # --- 7. Radio Buttons (Label-click + Context-Aware Answering for ALL radio groups) ---
+            self._fill_radio_groups(page, modal, job_context=job_context)
 
-            # --- 7. Radio Buttons (Context-Aware Answering for ALL radio groups) ---
-            all_radios = page.query_selector_all("input[type='radio']")
-            seen_radio_names = set()
-            for r in all_radios:
-                try:
-                    r_name = r.get_attribute("name") or ""
-                    if not r_name or r_name in seen_radio_names:
-                        continue
-                    seen_radio_names.add(r_name)
-
-                    group = [rad for rad in all_radios if rad.get_attribute("name") == r_name]
-                    if any(rad.is_checked() for rad in group):
-                        continue
-
-                    parent_text = ""
-                    try:
-                        p = r.query_selector("xpath=ancestor::div[contains(@class, 'fb-dash-form-element') or contains(@class, 'jobs-easy-apply-form-section')] | ancestor::fieldset")
-                        if p:
-                            parent_text = p.inner_text().lower()
-                    except:
-                        pass
-
-                    # Helper to get full context of a radio button
-                    def get_rad_text(r_btn):
-                        r_id = r_btn.get_attribute("id") or ""
-                        r_val = (r_btn.get_attribute("value") or "").lower()
-                        r_aria = (r_btn.get_attribute("aria-label") or "").lower()
-                        lbl = page.query_selector(f"label[for='{r_id}']")
-                        lbl_t = (lbl.inner_text().lower() if lbl else "")
-                        return f"{r_val} {r_aria} {lbl_t}".strip()
-
-                    # Sponsorship / Visa question -> Answer "No"
-                    if any(w in parent_text for w in ["sponsor", "visa", "immigration"]):
-                        no_radio = next((rad for rad in group if "no" in get_rad_text(rad).split() or "not" in get_rad_text(rad).split()), None)
-                        if no_radio:
-                            try:
-                                no_radio.check(force=True)
-                            except:
-                                no_radio.click(force=True)
-                            continue
-
-                    # Disability / Veteran / Demographic question -> Answer "Decline" or "No"
-                    if any(w in parent_text for w in ["disability", "veteran", "gender", "race", "ethnicity"]):
-                        dec_radio = next((rad for rad in group if any(d in get_rad_text(rad) for d in ["decline", "wish", "prefer not", "no"])), None)
-                        if dec_radio:
-                            try:
-                                dec_radio.check(force=True)
-                            except:
-                                dec_radio.click(force=True)
-                            continue
-
-                    # Qualification / Willingness / Authorization question -> Answer "Yes"
-                    yes_radio = next((rad for rad in group if "yes" in get_rad_text(rad).split() or "authorized" in get_rad_text(rad)), None)
-                    if yes_radio:
-                        try:
-                            yes_radio.check(force=True)
-                        except:
-                            yes_radio.click(force=True)
-                        continue
-
-                    # Default fallback: check first available radio option
-                    if group:
-                        try:
-                            group[0].check(force=True)
-                        except:
-                            group[0].click(force=True)
-                except:
-                    pass
-
-            # --- 8. Checkboxes (Terms, Policies, Consents) ---
-            checkboxes = page.query_selector_all("input[type='checkbox']")
+            # --- 8. Checkboxes (Terms, Policies, Consents, Required) ---
+            checkboxes = modal.query_selector_all("input[type='checkbox']")
             for chk in checkboxes:
                 try:
                     if not chk.is_checked():
-                        chk_id = chk.get_attribute("id") or ""
-                        label = page.query_selector(f"label[for='{chk_id}']")
-                        label_text = label.inner_text().lower() if label else ""
-                        chk_aria = (chk.get_attribute("aria-label") or "").lower()
-                        chk_name = (chk.get_attribute("name") or "").lower()
-                        c_text = f"{label_text} {chk_aria} {chk_name}"
-                        # Auto-check terms, agreement, or consent checkboxes, or mandatory checkboxes
-                        if any(w in c_text for w in ["agree", "consent", "terms", "policy", "acknowledge", "certify", "confirm", "understand", "certifies", "i have", "i authorize"]):
-                            try:
-                                chk.check(force=True)
-                            except:
-                                chk.click(force=True)
-                except:
+                        c_text = self._extract_question_for_element(page, chk).lower()
+                        is_req = (chk.get_attribute("required") is not None) or ((chk.get_attribute("aria-required") or "").lower() == "true") or ("*" in c_text)
+                        if is_req or any(w in c_text for w in [
+                            "agree", "consent", "terms", "policy", "acknowledge", "certify",
+                            "confirm", "understand", "certifies", "i have", "i authorize",
+                            "declare", "privacy", "sms", "follow"
+                        ]):
+                            # Avoid unchecking/checking marketing follow unless consent/required; check consent & required ones!
+                            if "follow" in c_text and not any(w in c_text for w in ["consent", "agree", "privacy", "terms", "declare", "*"]):
+                                continue
+                            self._select_choice_input(page, chk)
+                except Exception:
                     pass
 
             # --- 9. Dropdowns & Custom Comboboxes (India-First & Experience) ---
@@ -1488,6 +1537,8 @@ class JobApplier:
             print(f"  ⚠️ Field fill error: {e}")
 
     def stop_session(self):
+        if not self.owns_session:
+            return
         try:
             if self.browser_context:
                 self.browser_context.close()

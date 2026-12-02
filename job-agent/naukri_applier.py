@@ -6,6 +6,7 @@ import random
 from playwright.sync_api import sync_playwright
 
 from free_guard import FreeGuard
+from question_answerer import QuestionAnswerer
 
 class NaukriApplier:
     def __init__(self, headless=False):
@@ -13,6 +14,8 @@ class NaukriApplier:
         self.playwright = None
         self.browser = None
         self.page = None
+        self.owns_session = True
+        self.login_verified = False
         self.script_dir = os.path.dirname(os.path.abspath(__file__))
         self.session_dir = os.path.join(self.script_dir, "data", "browser_session")
         self.applied_file = os.path.join(self.script_dir, "data", "applied_naukri_jobs.json")
@@ -35,9 +38,20 @@ class NaukriApplier:
         except Exception as e:
             print(f"⚠️ Error saving applied job id: {e}")
 
+    def attach_shared_session(self, browser_context, page=None):
+        """Attach an already-running shared Playwright browser context and tab."""
+        self.browser = browser_context
+        self.page = page or (browser_context.pages[0] if browser_context.pages else browser_context.new_page())
+        self.owns_session = False
+        try:
+            self.page.add_init_script("delete Object.getPrototypeOf(navigator).webdriver")
+        except Exception:
+            pass
+
     def start_session(self):
         if self.browser is not None:
             return
+        self.owns_session = True
 
         # Clean stale Singleton locks to prevent launch crashes
         import glob
@@ -67,6 +81,8 @@ class NaukriApplier:
         print("✅ [Naukri] Browser session ready.")
 
     def stop_session(self):
+        if not self.owns_session:
+            return
         if self.browser:
             try:
                 self.browser.close()
@@ -85,6 +101,8 @@ class NaukriApplier:
         """
         Verify if the user is logged into Naukri; if not, open login page and wait for login.
         """
+        if self.login_verified:
+            return True
         self.start_session()
         try:
             self.page.goto("https://www.naukri.com/mnjuser/homepage", timeout=20000, wait_until="domcontentloaded")
@@ -127,11 +145,13 @@ class NaukriApplier:
 
             if is_logged_in:
                 print("✅ [Naukri] Login verified successfully!")
+                self.login_verified = True
             else:
                 print("⚠️ [Naukri] Login wait timed out.")
             return is_logged_in
         else:
             print("✅ [Naukri] Logged in successfully!")
+            self.login_verified = True
             return True
 
     def check_login_status(self):
@@ -143,6 +163,10 @@ class NaukriApplier:
         """
         self.start_session()
         self.ensure_login()
+        try:
+            self.page.bring_to_front()
+        except Exception:
+            pass
         print(f"\n🔍 [Naukri] Opening: {search_url}")
         
         try:
@@ -242,21 +266,34 @@ class NaukriApplier:
                         job_page.close()
                         continue
 
-                    # 4. Handle questionnaire / form modal if present
-                    self._handle_naukri_questions(job_page, user_data)
+                    # Extract job description for contextual question answering
+                    job_desc = ""
+                    try:
+                        jd_el = job_page.query_selector("section.styles_job-desc-container__txpYf, .job-desc, .dang-inner-html")
+                        if jd_el:
+                            job_desc = (jd_el.inner_text() or "")[:2000]
+                    except Exception:
+                        pass
+                    job_context = {"title": job_title, "company": company_name, "desc": job_desc}
+
+                    # 4. Handle chatbot drawer & questions (multi-step)
+                    applied = self._handle_naukri_questions(job_page, user_data, job_context=job_context)
 
                     # Check for final success indicator
-                    success_indicators = [
+                    for s in [
+                        "text=Tips to Improve Your Future Applies",
+                        "text=Roles you might be interested in",
                         "div:has-text('successfully applied')",
                         "div:has-text('application submitted')",
-                        "span:has-text('Applied')",
-                        "button:has-text('Applied')"
-                    ]
-                    applied = False
-                    for s in success_indicators:
-                        if job_page.query_selector(s):
-                            applied = True
-                            break
+                        "#apply-button:has-text('Applied')",
+                        "button.apply-button:has-text('Applied')"
+                    ]:
+                        try:
+                            if job_page.locator(s).first.is_visible(timeout=400):
+                                applied = True
+                                break
+                        except Exception:
+                            pass
 
                     # If button text changed to Applied
                     if not applied:
@@ -269,9 +306,7 @@ class NaukriApplier:
                         self._save_applied_id(job_id)
                         applied_count += 1
                     else:
-                        print(f"✅ Click completed for {job_title}. Recorded application.")
-                        self._save_applied_id(job_id)
-                        applied_count += 1
+                        print(f"⚠️ Application not completed for {job_title} (skipped to avoid false record).")
 
                 except Exception as ex:
                     print(f"⚠️ Error applying to {job_title}: {ex}")
@@ -290,65 +325,135 @@ class NaukriApplier:
 
         return applied_count
 
-    def _handle_naukri_questions(self, page, user_data):
+    def _handle_naukri_questions(self, page, user_data, job_context=None):
         """
-        Answer any standard questions that Naukri popup asks using user's real resume data.
+        Handles multi-step Naukri chatbot drawer and screening questionnaires cleanly
+        using QuestionAnswerer and verified resume data.
         """
-        try:
-            # Check for text inputs (e.g. experience, CTC, notice period)
-            inputs = page.query_selector_all("input[type='text'], input[type='number'], textarea")
-            for inp in inputs:
-                if not inp.is_visible():
+        for step in range(6):
+            try:
+                # 0. Check if already applied!
+                for s in [
+                    "text=Tips to Improve Your Future Applies",
+                    "text=Roles you might be interested in",
+                    "div:has-text('successfully applied')",
+                    "div:has-text('application submitted')",
+                ]:
+                    try:
+                        if page.locator(s).first.is_visible(timeout=300):
+                            return True
+                    except Exception:
+                        pass
+
+                btn_now = page.query_selector("#apply-button, button.apply-button")
+                if btn_now and "applied" in btn_now.inner_text().strip().lower():
+                    return True
+
+                # 1. Handle "I'll do it later" resume prompt inside chatbot drawer
+                later_btn = page.get_by_text("do it later").last
+                if later_btn.count() > 0 and later_btn.is_visible(timeout=400):
+                    print("  💬 Chatbot drawer detected -> Clicking \"I'll do it later\"...")
+                    later_btn.click(force=True)
+                    page.wait_for_timeout(2500)
                     continue
-                placeholder = (inp.get_attribute("placeholder") or "").lower()
-                name = (inp.get_attribute("name") or "").lower()
-                aria = (inp.get_attribute("aria-label") or "").lower()
-                
-                label_text = ""
+
+                # 2. Extract chatbot last question text if drawer is open
+                drawer_q = ""
                 try:
-                    parent = inp.evaluate_handle("el => el.closest('div, label')")
-                    if parent:
-                        label_text = parent.inner_text().lower()
+                    bot_msgs = page.query_selector_all(".botMsg, [class*='botMsg'], [class*='chatbot'] .msg, div[class*='question']")
+                    if bot_msgs:
+                        drawer_q = (bot_msgs[-1].inner_text() or "").strip()
                 except Exception:
                     pass
 
-                field_info = f"{placeholder} {name} {aria} {label_text}"
+                made_progress = False
 
-                # Fill based on field meaning
-                if any(w in field_info for w in ["expected ctc", "expected salary", "expected"]):
-                    inp.fill(user_data.get("expected_salary_lpa", "12"))
-                elif any(w in field_info for w in ["current ctc", "current salary"]):
-                    inp.fill(user_data.get("current_salary", "0"))
-                elif any(w in field_info for w in ["notice period"]):
-                    inp.fill(user_data.get("notice_period_days", "15"))
-                elif any(w in field_info for w in ["experience", "years of experience"]):
-                    inp.fill(user_data.get("experience_years", "1"))
-                elif any(w in field_info for w in ["phone", "mobile"]):
-                    inp.fill(user_data.get("phone", "7988105180"))
+                # 3. Answer visible text/number inputs or chat input box
+                inputs = page.query_selector_all(
+                    ".chatbot_Drawer input[type='text'], .chatbot_Drawer input[type='number'], "
+                    ".chatbot_Drawer textarea, .chatbot_Drawer [contenteditable='true'], "
+                    "div[class*='chatbot'] input:not([type='file']):not([type='radio']):not([type='checkbox']), "
+                    "div[class*='chatbot'] textarea, input[type='text'], input[type='number']"
+                )
+                for inp in inputs:
+                    try:
+                        if not inp.is_visible():
+                            continue
+                        placeholder = (inp.get_attribute("placeholder") or "").lower()
+                        # Skip search bar in Naukri top navbar!
+                        if "search jobs" in placeholder or "enter keyword" in placeholder or "search" in (inp.get_attribute("class") or "").lower():
+                            continue
+                        tag = inp.evaluate("el => el.tagName.toLowerCase()")
+                        val = inp.input_value() if tag in ["input", "textarea"] else inp.inner_text()
+                        if (val or "").strip():
+                            continue
 
-            # Check for dropdowns or radio buttons
-            radios = page.query_selector_all("input[type='radio']")
-            for r in radios:
-                try:
-                    if r.is_visible():
-                        r_label = r.evaluate_handle("el => el.closest('label')")
-                        if r_label:
-                            txt = r_label.inner_text().strip().lower()
-                            if "yes" in txt:
-                                r.click()
-                except Exception:
-                    pass
+                        parent_lbl = ""
+                        try:
+                            parent_lbl = inp.evaluate("el => (el.closest('div, label')?.innerText || '')")
+                        except Exception:
+                            pass
+                        full_q = f"{drawer_q} {placeholder} {parent_lbl}"
+                        is_num = (inp.get_attribute("type") or "").lower() == "number"
+                        ans = QuestionAnswerer.answer_text_or_textarea(
+                            full_q, user_data, job_context=job_context,
+                            is_num=is_num, is_textarea=(tag == "textarea")
+                        )
+                        inp.fill(ans)
+                        made_progress = True
+                    except Exception:
+                        pass
 
-            # Click Submit / Save / Apply in popup if present
-            submit_btn = (
-                page.query_selector("button:has-text('Save and Apply')") or
-                page.query_selector("button:has-text('Submit')") or
-                page.query_selector("button:has-text('Send Application')")
-            )
-            if submit_btn and submit_btn.is_visible():
-                submit_btn.click()
-                page.wait_for_timeout(2000)
+                # 4. Radio buttons or clickable option chips in chatbot drawer
+                radios = page.query_selector_all(".chatbot_Drawer input[type='radio'], div[class*='chatbot'] input[type='radio'], input[type='radio']")
+                if radios:
+                    opt_labels = []
+                    visible_radios = []
+                    for r in radios:
+                        try:
+                            if r.is_visible() or r.evaluate("el => Boolean(el.closest('[class*=\"chatbot\"], [class*=\"ssrc\"]'))"):
+                                lbl = r.evaluate("el => (el.labels?.[0]?.innerText || el.closest('label')?.innerText || el.value || '')")
+                                opt_labels.append(lbl.strip())
+                                visible_radios.append(r)
+                        except Exception:
+                            pass
+                    if visible_radios and not any(r.is_checked() for r in visible_radios):
+                        idx = QuestionAnswerer.choose_best_radio_option(drawer_q, opt_labels, job_context=job_context)
+                        target = visible_radios[idx]
+                        try:
+                            target.evaluate("el => (el.labels?.[0] || el.closest('label') || el).click()")
+                        except Exception:
+                            target.click(force=True)
+                        made_progress = True
 
-        except Exception as e:
-            # Non-blocking question handling
-            pass
+                # 5. Click Save / Submit in chatbot drawer
+                for sel in [
+                    ".sendMsg",
+                    ".chatbot_Drawer button:has-text('Save')",
+                    "button:has-text('Save and Apply')",
+                    "button:has-text('Submit')",
+                    "button:has-text('Send Application')",
+                ]:
+                    try:
+                        submit_btn = page.locator(sel).last
+                        if submit_btn.count() > 0 and submit_btn.is_visible(timeout=300):
+                            # Check it's not the Save Job bookmark button!
+                            cls_attr = submit_btn.get_attribute("class") or ""
+                            if "save-job-button" in cls_attr:
+                                continue
+                            is_disabled = submit_btn.evaluate("el => el.disabled || el.classList.contains('disabled')")
+                            if not is_disabled:
+                                submit_btn.click(force=True)
+                                page.wait_for_timeout(2000)
+                                made_progress = True
+                                break
+                    except Exception:
+                        pass
+
+                if not made_progress:
+                    break
+
+            except Exception:
+                break
+
+        return False

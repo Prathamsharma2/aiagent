@@ -1,6 +1,8 @@
 import os
 import sys
 import time
+import glob
+from playwright.sync_api import sync_playwright
 
 from analyzer import ResumeAnalyzer
 from searcher import JobSearcher 
@@ -10,7 +12,7 @@ from wwr_applier import WWRApplier
 from cover_letter import CoverLetterGenerator
 from free_guard import FreeGuard
 
-def get_user_data(cover_letter=""):
+def get_user_data(cover_letter="", resume_path=""):
     """
     Returns authentic user data extracted directly from Pratham Sharma's Resume.
     """
@@ -59,8 +61,36 @@ def get_user_data(cover_letter=""):
         "notice_period": "15",
         "notice_period_days": "15",
 
-        "cover_letter": cover_letter
+        "cover_letter": cover_letter,
+        "resume_path": resume_path,
     }
+
+
+def _launch_shared_chrome(session_dir):
+    """Launches one persistent Chrome window with stealth so LinkedIn & Naukri run together cleanly."""
+    os.makedirs(session_dir, exist_ok=True)
+    for lock_file in glob.glob(os.path.join(session_dir, "Singleton*")):
+        try:
+            os.remove(lock_file)
+        except Exception:
+            pass
+
+    pw = sync_playwright().start()
+    ctx = pw.chromium.launch_persistent_context(
+        user_data_dir=session_dir,
+        headless=False,
+        channel="chrome",
+        args=[
+            "--disable-blink-features=AutomationControlled",
+            "--no-sandbox",
+            "--disable-infobars",
+            "--disable-dev-shm-usage",
+            "--window-size=1280,850"
+        ],
+        user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    )
+    return pw, ctx
+
 
 def run_agent():
     print("=" * 60)
@@ -77,7 +107,7 @@ def run_agent():
         print("  1) LinkedIn (Easy Apply)")
         print("  2) Naukri (India 0-1 Yr Apply)")
         print("  3) We Work Remotely (WWR)")
-        print("  4) All Free Platforms (Default)")
+        print("  4) Both LinkedIn + Naukri + WWR Together (Default)")
         try:
             choice = input("\nEnter choice [1-4] (default: 4): ").strip()
             if choice == "1":
@@ -117,29 +147,98 @@ def run_agent():
     all_target_roles = list(dict.fromkeys(
         analysis.get('roles', []) + searcher.DATA_SCIENCE_ROLES + searcher.WEB_DEV_ROLES
     ))
-    print(f"🎯 Target Roles ({len(all_target_roles)} total): {', '.join(all_target_roles[:5])}...")
+    print(f"🎯 Target Roles ({len(all_target_roles)} total): {', '.join(all_target_roles[:6])}...")
 
     total_applied = 0
-    user_data = get_user_data()
+    li_applied = 0
+    naukri_applied = 0
+    wwr_applied = 0
+    user_data = get_user_data(resume_path=default_resume)
+    session_dir = os.path.join(script_dir, "data", "browser_session")
 
     # ==========================================
-    # A. LINKEDIN EASY APPLY
+    # COMBINED MODE: LINKEDIN + NAUKRI TOGETHER (2 Tabs in 1 Chrome Window!)
     # ==========================================
-    if platform in ["linkedin", "all"]:
+    if platform in ["all", "both"]:
+        print("\n" + "=" * 60)
+        print("⚡ RUNNING LINKEDIN + NAUKRI TOGETHER (ROUND-ROBIN MULTI-TAB)")
+        print("=" * 60)
+        pw, ctx = _launch_shared_chrome(session_dir)
+        try:
+            li_page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            naukri_page = ctx.new_page()
+
+            applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen)
+            applier.attach_shared_session(ctx, li_page)
+
+            naukri = NaukriApplier(headless=False)
+            naukri.attach_shared_session(ctx, naukri_page)
+            naukri.ensure_login()
+
+            target_roles = all_target_roles[:6]
+            for role in target_roles:
+                if total_applied >= 30:
+                    print("🏆 Daily Goal Reached! Stopping combined loop.")
+                    break
+
+                # Turn A: LinkedIn Tab (up to 3 jobs for this role)
+                try:
+                    li_jobs = searcher._build_linkedin_jobs(role, location="India", count=25)
+                    if li_jobs:
+                        print(f"\n💼 [Tab 1 - LinkedIn] Hunting '{role}'...")
+                        user_data["cover_letter"] = cl_gen.generate(role, "Company", li_jobs[0]["desc"])
+                        added = applier.apply_all_on_search_page(
+                            search_url=li_jobs[0]["url"],
+                            resume_path=default_resume,
+                            user_data=user_data,
+                            max_apply_per_page=3
+                        )
+                        li_applied += added
+                        total_applied += added
+                        print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
+                except Exception as e:
+                    print(f"❌ Error in LinkedIn turn for {role}: {e}")
+
+                # Turn B: Naukri Tab (up to 3 jobs for this role)
+                try:
+                    nk_jobs = searcher._build_naukri_jobs(role, location="India", experience=0)
+                    if nk_jobs:
+                        print(f"\n🇮🇳 [Tab 2 - Naukri] Hunting '{role}'...")
+                        added = naukri.apply_all_on_search_page(
+                            search_url=nk_jobs[0]["url"],
+                            user_data=user_data,
+                            max_apply_per_page=3
+                        )
+                        naukri_applied += added
+                        total_applied += added
+                        print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
+                except Exception as e:
+                    print(f"❌ Error in Naukri turn for {role}: {e}")
+        finally:
+            try:
+                ctx.close()
+            except Exception:
+                pass
+            try:
+                pw.stop()
+            except Exception:
+                pass
+
+    # ==========================================
+    # SINGLE PLATFORM: LINKEDIN ONLY
+    # ==========================================
+    elif platform == "linkedin":
         print("\n" + "=" * 50)
-        print("💼 [1/3] STARTING LINKEDIN EASY APPLY HUNT")
+        print("💼 STARTING LINKEDIN EASY APPLY HUNT")
         print("=" * 50)
         applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen)
-        linkedin_jobs = searcher.search_jobs_for_roles(all_target_roles[:4], location="India", count_per_role=25, platform="linkedin")
-        
+        linkedin_jobs = searcher.search_jobs_for_roles(all_target_roles[:5], location="India", count_per_role=25, platform="linkedin")
         try:
             for job in linkedin_jobs:
                 if total_applied >= 20:
-                    print("🏆 Daily Goal Reached! Moving to next platform.")
                     break
                 try:
-                    cover_letter = cl_gen.generate(job['title'], "Company", job['desc'])
-                    user_data["cover_letter"] = cover_letter
+                    user_data["cover_letter"] = cl_gen.generate(job['title'], "Company", job['desc'])
                     print(f"\n⚡ [LinkedIn] Hunting: {job['title']}...")
                     new_applied = applier.apply_all_on_search_page(
                         search_url=job['url'],
@@ -147,23 +246,22 @@ def run_agent():
                         user_data=user_data,
                         max_apply_per_page=10
                     )
+                    li_applied += new_applied
                     total_applied += new_applied
-                    print(f"📈 Total Applied on LinkedIn: {total_applied}")
                 except Exception as e:
                     print(f"❌ Error in LinkedIn role loop: {e}")
         finally:
             applier.stop_session()
 
     # ==========================================
-    # B. NAUKRI (1-CLICK INDIA ROLES)
+    # SINGLE PLATFORM: NAUKRI ONLY
     # ==========================================
-    if platform in ["naukri", "all"]:
+    elif platform == "naukri":
         print("\n" + "=" * 50)
-        print("🇮🇳 [2/3] STARTING NAUKRI INDIA HUNT (0-1 Yr Exp)")
+        print("🇮🇳 STARTING NAUKRI INDIA HUNT (0-1 Yr Exp)")
         print("=" * 50)
         naukri = NaukriApplier(headless=False)
-        naukri_queries = searcher.search_jobs_for_roles(all_target_roles[:4], location="India", platform="naukri")
-        
+        naukri_queries = searcher.search_jobs_for_roles(all_target_roles[:5], location="India", platform="naukri")
         try:
             for n_job in naukri_queries:
                 try:
@@ -173,25 +271,25 @@ def run_agent():
                         user_data=user_data,
                         max_apply_per_page=10
                     )
+                    naukri_applied += new_applied
                     total_applied += new_applied
-                    print(f"📈 Total Applied so far: {total_applied}")
                 except Exception as e:
                     print(f"❌ Error in Naukri role loop: {e}")
         finally:
             naukri.stop_session()
 
     # ==========================================
-    # C. WE WORK REMOTELY (WWR)
+    # WE WORK REMOTELY (WWR)
     # ==========================================
     if platform in ["wwr", "all"]:
         print("\n" + "=" * 50)
-        print("🌍 [3/3] STARTING WE WORK REMOTELY (WWR) HUNT")
+        print("🌍 STARTING WE WORK REMOTELY (WWR) HUNT")
         print("=" * 50)
         wwr = WWRApplier(headless=False)
         try:
             new_applied = wwr.process_wwr_jobs(user_data, max_apply=10)
+            wwr_applied += new_applied
             total_applied += new_applied
-            print(f"📈 Total Applied across all platforms: {total_applied}")
         except Exception as e:
             print(f"❌ Error in WWR hunt: {e}")
         finally:
@@ -201,7 +299,7 @@ def run_agent():
     # SUMMARY
     # ==========================================
     print("\n" + "=" * 60)
-    print(f"🏁 FINISHED HUNT: Total applications submitted = {total_applied}")
+    print(f"🏁 FINISHED HUNT: Total = {total_applied} (LinkedIn: {li_applied}, Naukri: {naukri_applied}, WWR: {wwr_applied})")
     print("🛡️ 100% Free Guarantee maintained. No paid services were accessed.")
     print("=" * 60)
 

@@ -1,6 +1,7 @@
 import os
 import sys
 import time
+import glob
 from playwright.sync_api import sync_playwright
 
 def main():
@@ -8,18 +9,17 @@ def main():
     session_dir = os.path.join(script_dir, "data", "browser_session")
     os.makedirs(session_dir, exist_ok=True)
 
-    print("=" * 60)
-    print("🔐 NAUKRI BROWSER LOGIN HELPER")
-    print("=" * 60)
-    print("🚀 Opening Chrome browser with your profile...")
-
-    # Clean stale locks
-    import glob
+    # 1. Clean stale locks
     for lock_file in glob.glob(os.path.join(session_dir, "Singleton*")):
         try:
             os.remove(lock_file)
         except Exception:
             pass
+
+    print("=" * 60)
+    print("🔐 NAUKRI BROWSER LOGIN HELPER")
+    print("=" * 60)
+    print("🚀 Opening Chrome browser...")
 
     with sync_playwright() as p:
         browser = p.chromium.launch_persistent_context(
@@ -42,55 +42,74 @@ def main():
         try:
             page.goto("https://www.naukri.com/nlogin/login", wait_until="commit", timeout=60000)
         except Exception as e:
-            print(f"ℹ️ Page loading in browser: {e}")
+            print(f"ℹ️ Navigation: {e}")
 
         print("\n" + "=" * 60)
-        print("👉 Chrome window open hai.")
-        print("👉 Apna Mobile/Email aur Password/OTP daal kar LOGIN karein.")
-        print("⚡ Login hote hi yeh automatically session save karke confirm karega!")
+        print("👉 Screen par Chrome window khul chuki hai.")
+        print("👉 Apna Mobile/Email aur Password/OTP daal kar login karein.")
+        print("👉 Jab login ho jaye, screen ke TOP-RIGHT par bane GREEN BUTTON par click karein:")
+        print("   ['✅ Login Complete! Click Here To Save']")
         print("=" * 60 + "\n")
 
-        # Smart wait loop: auto-detects successful login
+        # Injected confirmation button script
+        inject_script = """() => {
+            if (document.getElementById('agy-confirm-login')) return;
+            const btn = document.createElement('button');
+            btn.id = 'agy-confirm-login';
+            btn.innerText = '✅ Login Complete! Click Here To Save';
+            btn.style.cssText = 'position:fixed;top:15px;right:20px;z-index:999999999;background:#057642;color:#ffffff;padding:12px 22px;font-size:15px;font-weight:bold;border:2px solid #ffffff;border-radius:25px;cursor:pointer;box-shadow:0 4px 15px rgba(0,0,0,0.5);font-family:sans-serif;';
+            btn.onclick = () => { 
+                window.__agy_confirmed = true; 
+                btn.innerText = '💾 Saving session...';
+                btn.style.background = '#0a66c2';
+            };
+            document.body.appendChild(btn);
+        }"""
+
         logged_in = False
         start_time = time.time()
-        timeout_seconds = 600  # 10 minutes
+        timeout_seconds = 900  # 15 minutes
 
         while time.time() - start_time < timeout_seconds:
             try:
-                # Check if page is closed by user
                 if page.is_closed():
-                    print("ℹ️ Window closed by user.")
+                    print("ℹ️ Window closed.")
                     break
 
-                current_url = page.url.lower()
-                
-                # Check URL redirect to dashboard / homepage / profile
-                if "mnjuser" in current_url and "login" not in current_url:
+                # Ensure confirmation button is present on the page
+                try:
+                    page.evaluate(inject_script)
+                except Exception:
+                    pass
+
+                # Check if user clicked the button
+                confirmed = False
+                try:
+                    confirmed = page.evaluate("() => Boolean(window.__agy_confirmed)")
+                except Exception:
+                    pass
+
+                if confirmed:
                     logged_in = True
                     break
 
-                # Check for profile elements (only visible when logged in)
-                profile = page.query_selector(
-                    ".view-profile-wrapper, a[href*='/mnjuser/profile'], a[title*='profile'], .user-name"
-                )
-                if profile:
+                # Check URL redirect to dashboard
+                current_url = page.url.lower()
+                if "mnjuser/homepage" in current_url:
                     logged_in = True
                     break
 
             except Exception:
                 pass
 
-            time.sleep(2)
+            time.sleep(1)
 
         if logged_in:
-            print("\n🎉 SUCCESS: Naukri Login detect ho gaya!")
-            try:
-                page.wait_for_timeout(4000)
-            except Exception:
-                pass
+            print("\n🎉 SUCCESS: Naukri Login successfully confirmed!")
+            time.sleep(3)
             print("💾 Session aur cookies successfully save ho gaye.")
         else:
-            print("\nℹ️ Session timeout ya finish hua.")
+            print("\nℹ️ Session timeout ya close hua.")
 
         try:
             browser.close()
