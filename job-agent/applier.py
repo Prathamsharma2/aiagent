@@ -363,9 +363,7 @@ class JobApplier:
                     if t in ["radio", "checkbox"]:
                         self._select_choice_input(page, inp)
                     elif tag == "select":
-                        opts = inp.query_selector_all("option")
-                        if len(opts) > 1:
-                            inp.select_option(index=1)
+                        self._select_smart_dropdown_option(page, inp, job_context=job_context)
                     else:
                         is_num = (t == "number") or ("number" in (inp.get_attribute("inputmode") or ""))
                         ans = QuestionAnswerer.answer_text_or_textarea(
@@ -432,22 +430,12 @@ class JobApplier:
                 except Exception:
                     pass
 
-            # 5. Unselected select dropdowns (India-first priority)
+            # 5. Unselected select dropdowns (Context-aware selection)
             for sel in modal.query_selector_all("select"):
                 try:
                     val = sel.input_value()
                     if not val or val == "Select an option" or val == "":
-                        opts = sel.query_selector_all("option")
-                        selected_in = False
-                        for opt in opts:
-                            t = opt.inner_text().lower()
-                            v = opt.get_attribute("value") or ""
-                            if "india" in t or "+91" in t or v.lower() == "in" or v.lower() == "+91":
-                                sel.select_option(value=v)
-                                selected_in = True
-                                break
-                        if not selected_in and len(opts) > 1:
-                            sel.select_option(index=1)
+                        self._select_smart_dropdown_option(page, sel, job_context=job_context)
                 except Exception:
                     pass
 
@@ -1042,6 +1030,21 @@ class JobApplier:
                 pass
         return False
 
+    def _select_smart_dropdown_option(self, page, dropdown, job_context=None):
+        """Uses QuestionAnswerer.choose_best_option to select the smartest <option> on a <select>."""
+        options = dropdown.query_selector_all("option")
+        if not options:
+            return
+        q_text = self._extract_question_for_element(page, dropdown)
+        opt_texts = [(opt.inner_text() or "").strip() for opt in options]
+        best_idx = QuestionAnswerer.choose_best_option(q_text, opt_texts, job_context=job_context)
+        target_opt = options[best_idx] if 0 <= best_idx < len(options) else options[0]
+        val = target_opt.get_attribute("value")
+        if val is not None:
+            dropdown.select_option(value=val)
+        else:
+            dropdown.select_option(index=best_idx)
+
     def _fill_radio_groups(self, page, modal, job_context=None):
         """Groups all radio inputs in the active modal and selects the smartest option via label clicks."""
         all_radios = modal.query_selector_all("input[type='radio']")
@@ -1197,9 +1200,9 @@ class JobApplier:
                         page.fill(sel, user_data.get("email", "kkrpratham33@gmail.com"))
                     break
 
-            # --- 5 & 6. Text / Number Inputs & Textareas (Unified Job-Aware Answering) ---
+            # --- 5 & 6. Text / Number / Date Inputs & Textareas (Unified Job-Aware Answering) ---
             text_and_area_inputs = modal.query_selector_all(
-                "input[type='text']:not([readonly]), input[type='number']:not([readonly]), textarea:not([readonly])"
+                "input[type='text']:not([readonly]), input[type='number']:not([readonly]), input[type='date']:not([readonly]), textarea:not([readonly])"
             )
             for inp in text_and_area_inputs:
                 try:
@@ -1210,6 +1213,7 @@ class JobApplier:
                     is_textarea = (tag == "textarea")
                     inp_type = (inp.get_attribute("type") or "").lower()
                     is_num = (inp_type == "number") or ("number" in (inp.get_attribute("inputmode") or ""))
+                    is_date = (inp_type == "date")
 
                     q_text = self._extract_question_for_element(page, inp)
                     q_lower = q_text.lower()
@@ -1239,13 +1243,13 @@ class JobApplier:
                         job_context=job_context,
                         is_num=is_num,
                         is_textarea=is_textarea,
+                        is_date=is_date,
                     )
                     inp.fill("")
                     inp.fill(ans)
-                    if is_textarea or QuestionAnswerer.is_open_ended_question(q_lower, is_textarea=is_textarea):
-                        short_q = q_text.split("|")[0].strip()[:45]
-                        short_a = ans.replace("\n", " ")[:60]
-                        print(f"  💬 Answered '{short_q}': '{short_a}'")
+                    short_q = q_text.split("|")[0].strip()[:45]
+                    short_a = ans.replace("\n", " ")[:60]
+                    print(f"  💬 Answered '{short_q}': '{short_a}'")
                 except Exception:
                     pass
 
@@ -1271,108 +1275,24 @@ class JobApplier:
                 except Exception:
                     pass
 
-            # --- 9. Dropdowns & Custom Comboboxes (India-First & Experience) ---
-            dropdowns = page.query_selector_all("select")
+            # --- 9. Dropdowns & Custom Comboboxes (Context-Aware via QuestionAnswerer) ---
+            dropdowns = modal.query_selector_all("select")
             for dropdown in dropdowns:
                 try:
                     if not dropdown.is_visible():
                         continue
-                    options = dropdown.query_selector_all("option")
-
-                    # Step A: Check if India or +91 is an option in this dropdown
-                    selected = False
-                    for opt in options:
-                        t = opt.inner_text().lower()
-                        val = opt.get_attribute("value") or ""
-                        if "india" in t or "+91" in t or val.lower() == "in" or val.lower() == "+91":
-                            dropdown.select_option(value=val)
-                            selected = True
-                            break
-
-                    if selected:
-                        continue
-
-                    # Step B: If this dropdown asks about Experience, select 6 months / 0-1 years option
-                    d_id = dropdown.get_attribute("id") or ""
-                    d_name = dropdown.get_attribute("name") or ""
-                    d_aria = (dropdown.get_attribute("aria-label") or "").lower()
-                    d_label = page.query_selector(f"label[for='{d_id}']")
-                    d_lbl_text = (d_label.inner_text() if d_label else "").lower()
-                    d_ctx = f"{d_id} {d_name} {d_aria} {d_lbl_text}"
-
-                    if any(w in d_ctx for w in ["experience", "exp", "tenure", "total"]):
-                        for opt in options:
-                            t = opt.inner_text().lower()
-                            val = opt.get_attribute("value") or ""
-                            if any(k in t for k in ["6 month", "0-1", "0 - 1", "0 to 1", "less than 1", "< 1", "<1", "fresher", "entry", "1 year"]):
-                                dropdown.select_option(value=val)
-                                selected = True
-                                break
-
-                    if selected:
-                        continue
-
-                    # Step C: If this dropdown asks about Salary / Compensation
-                    if any(w in d_ctx for w in ["salary", "ctc", "compensation", "remuneration", "package"]):
-                        is_current = any(w in d_ctx for w in ["current", "present", "existing", "drawn"])
-                        if is_current:
-                            for opt in options:
-                                t = opt.inner_text().lower()
-                                val = opt.get_attribute("value") or ""
-                                if any(k in t for k in ["0-", "0 -", "< 3", "<3", "less than 3", "fresher", "0 lpa", "0 lac", "0"]):
-                                    dropdown.select_option(value=val)
-                                    selected = True
-                                    break
-                        else:
-                            for opt in options:
-                                t = opt.inner_text().lower()
-                                val = opt.get_attribute("value") or ""
-                                if any(k in t for k in ["12", "10-15", "10 - 15", "10-12", "12-15", "12 lpa", "1200000"]):
-                                    dropdown.select_option(value=val)
-                                    selected = True
-                                    break
-
-                    if selected:
-                        continue
-
-                    # Step D: If this dropdown asks about Education / Degree
-                    if any(w in d_ctx for w in ["degree", "education", "qualification", "highest"]):
-                        for opt in options:
-                            t = opt.inner_text().lower()
-                            val = opt.get_attribute("value") or ""
-                            if any(k in t for k in ["bachelor", "undergraduate", "b.e", "b.tech", "engineering", "graduate"]):
-                                dropdown.select_option(value=val)
-                                selected = True
-                                break
-
-                    if selected:
-                        continue
-
-                    # Step E: If this dropdown asks about Graduation / End Year
-                    if any(w in d_ctx for w in ["graduation", "completion", "end year", "to year"]):
-                        for opt in options:
-                            t = opt.inner_text().lower()
-                            val = opt.get_attribute("value") or ""
-                            if "2026" in t or "2026" in val:
-                                dropdown.select_option(value=val)
-                                selected = True
-                                break
-
-                    if selected:
-                        continue
-
-                    # Step F: Otherwise pick first valid non-placeholder option
-                    for opt in options:
-                        val = opt.get_attribute("value") or ""
-                        text = opt.inner_text().lower()
-                        if val.strip() and "select" not in text and "choose" not in text:
-                            dropdown.select_option(value=val)
-                            break
-                except:
+                    cur_val = dropdown.input_value() or ""
+                    if cur_val.strip() and "select" not in cur_val.lower() and "choose" not in cur_val.lower():
+                        # Already selected unless it's country code needing India/+91 check
+                        opts_text = " ".join((o.inner_text() or "").lower() for o in dropdown.query_selector_all("option")[:5])
+                        if "+91" not in opts_text and "india" not in opts_text:
+                            continue
+                    self._select_smart_dropdown_option(page, dropdown, job_context=job_context)
+                except Exception:
                     pass
 
-            # Custom Artdeco comboboxes (Search India first, or Experience/Salary/Education options)
-            comboboxes = page.query_selector_all("div[role='combobox'], input[role='combobox']")
+            # Custom Artdeco comboboxes (Autocomplete + Smart option matching)
+            comboboxes = modal.query_selector_all("div[role='combobox'], input[role='combobox']")
             for combo in comboboxes:
                 try:
                     if not combo.is_visible():
@@ -1381,11 +1301,9 @@ class JobApplier:
                     if val.strip():
                         continue
 
-                    c_aria = (combo.get_attribute("aria-label") or "").lower()
-                    c_ph = (combo.get_attribute("placeholder") or "").lower()
-                    c_ctx = f"{c_aria} {c_ph}"
+                    c_text = self._extract_question_for_element(page, combo)
+                    c_ctx = c_text.lower()
 
-                    # If it's a Country or Location combobox
                     if any(w in c_ctx for w in ["country", "nation", "citizenship"]):
                         combo.click()
                         time.sleep(0.3)
@@ -1397,29 +1315,6 @@ class JobApplier:
                             in_opt.click()
                             continue
 
-                    # If it's an Experience combobox
-                    if any(w in c_ctx for w in ["experience", "exp", "tenure"]):
-                        combo.click()
-                        time.sleep(0.3)
-                        exp_opt = page.query_selector("div[role='option']:has-text('6 month'), li[role='option']:has-text('6 month'), div[role='option']:has-text('0-1'), li[role='option']:has-text('0-1'), div[role='option']:has-text('1 year'), li[role='option']:has-text('1 year')")
-                        if exp_opt:
-                            exp_opt.click()
-                            continue
-
-                    # If it's a Salary / Compensation combobox
-                    if any(w in c_ctx for w in ["salary", "ctc", "compensation", "remuneration", "package"]):
-                        is_current = any(w in c_ctx for w in ["current", "present", "existing", "drawn"])
-                        combo.click()
-                        time.sleep(0.3)
-                        if is_current:
-                            sal_opt = page.query_selector("div[role='option']:has-text('0'), li[role='option']:has-text('0'), div[role='option']:has-text('Fresher'), li[role='option']:has-text('Fresher')")
-                        else:
-                            sal_opt = page.query_selector("div[role='option']:has-text('12'), li[role='option']:has-text('12'), div[role='option']:has-text('10-15'), li[role='option']:has-text('10-15')")
-                        if sal_opt:
-                            sal_opt.click()
-                            continue
-
-                    # If it's a University / School combobox
                     if any(w in c_ctx for w in ["university", "school", "college", "institution"]):
                         combo.click()
                         time.sleep(0.3)
@@ -1431,31 +1326,6 @@ class JobApplier:
                             uni_opt.click()
                             continue
 
-                    # If it's a Degree combobox
-                    if any(w in c_ctx for w in ["degree", "qualification"]):
-                        combo.click()
-                        time.sleep(0.3)
-                        if hasattr(combo, 'fill'):
-                            combo.fill(user_data.get("degree", "Bachelor of Engineering"))
-                            time.sleep(0.4)
-                        deg_opt = page.query_selector("div[role='option']:has-text('Bachelor'), li[role='option']:has-text('Bachelor')")
-                        if deg_opt:
-                            deg_opt.click()
-                            continue
-
-                    # If it's a Field of Study combobox
-                    if any(w in c_ctx for w in ["field of study", "major", "stream"]):
-                        combo.click()
-                        time.sleep(0.3)
-                        if hasattr(combo, 'fill'):
-                            combo.fill(user_data.get("field_of_study", "Computer Science"))
-                            time.sleep(0.4)
-                        fos_opt = page.query_selector("div[role='option']:has-text('Computer Science'), li[role='option']:has-text('Computer Science')")
-                        if fos_opt:
-                            fos_opt.click()
-                            continue
-
-                    # If it's a Company / Employer combobox
                     if any(w in c_ctx for w in ["company", "employer"]):
                         combo.click()
                         time.sleep(0.3)
@@ -1469,10 +1339,12 @@ class JobApplier:
 
                     combo.click()
                     time.sleep(0.4)
-                    first_opt = page.query_selector("div[role='option'], li[role='option']")
-                    if first_opt and first_opt.is_visible():
-                        first_opt.click()
-                except:
+                    open_opts = [o for o in page.query_selector_all("div[role='option'], li[role='option']") if o.is_visible()]
+                    if open_opts:
+                        opt_texts = [(o.inner_text() or "").strip() for o in open_opts]
+                        best_idx = QuestionAnswerer.choose_best_option(c_text, opt_texts, job_context=job_context)
+                        open_opts[best_idx].click()
+                except Exception:
                     pass
 
             # --- 10. Resume Selection or File Upload ---

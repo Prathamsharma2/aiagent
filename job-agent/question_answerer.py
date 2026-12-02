@@ -1,16 +1,17 @@
 import os
 import re
 import json
+import datetime
+import urllib.request
 
 
 class QuestionAnswerer:
     """
     Context-aware question answering engine for job application forms (LinkedIn, Naukri, etc.).
     Analyzes BOTH the specific form question AND the actual job description (title, company, JD)
-    against Pratham Sharma's verified resume to produce exact, meaningful answers.
+    against Pratham Sharma's verified resume to produce exact, thoughtful answers.
     """
 
-    # Verified skills from Pratham Sharma's Resume
     RESUME_SKILLS = [
         "Python", "SQL", "PostgreSQL", "Machine Learning", "Data Science",
         "Data Analysis", "Data Visualization", "Pandas", "NumPy", "Scikit-learn",
@@ -20,23 +21,102 @@ class QuestionAnswerer:
         "Firebase", "Supabase", "Docker", "Git", "REST API", "OpenCV", "Hugging Face"
     ]
 
+    RESUME_SUMMARY = (
+        "Candidate: Pratham Sharma | B.E. Computer Science, Chitkara University (May 2023 - Aug 2026, 8.5 GPA) | Haryana, India.\n"
+        "Phone: 7988105180 | Email: kkrpratham33@gmail.com | Notice Period: 15 days | Current CTC: 0 | Expected CTC: 12 LPA (1200000).\n"
+        "Experience (6+ months hands-on):\n"
+        "1. Software Engineer / Full-Stack Developer at Quikry (Apr 2025 - Present): Built GenAI medical assistant, fine-tuned LLM & ML models on healthcare datasets, built logistics platform with Python/Django/Node.js/React Native.\n"
+        "2. Data Science Intern at SkyBrisk (Aug 2025 - Present): Data cleaning, EDA using Pandas/NumPy, ML prediction & classification models, insights & visualization.\n"
+        "3. Web Development Intern at Launched Global (Nov 2025 - Dec 2025): Built React.js UI components and FastAPI REST APIs.\n"
+        "4. Founder & Software Developer at Best Deal (Jul 2025 - Aug 2025): Backend APIs, workflow automation, AI agents.\n"
+        "Key Projects: Nexora (Python, LangChain, Pinecone, FastAPI AI Automation Suite - 50% efficiency gain), AI Transport Management System (Electron, React, Python, Supabase - 60+ pages).\n"
+        "Certifications: Oracle Certified OCI 2025 Generative AI Professional (OCP), TATA GenAI Data Analytics Simulation, Deloitte Data Analytics Simulation, JPMorgan Chase Software Engineering Simulation.\n"
+        "Skills: Python, SQL, PostgreSQL, Pandas, NumPy, Scikit-learn, PyTorch, TensorFlow, LangChain, FastAPI, Django, React.js, Node.js, PowerBI, Tableau, MongoDB, Git."
+    )
+
     OPEN_ENDED_CUES = [
         "why do you", "why would you", "why are you", "why should we",
-        "why this", "what interests you", "what motivates you",
-        "tell us about", "tell me about", "describe your", "describe a",
+        "why this", "what interests you", "what motivates you", "what excites you",
+        "tell us about", "tell me about", "describe your", "describe a", "describe how",
         "explain your", "explain how", "elaborate", "briefly describe",
-        "how have you", "how did you", "what projects", "key achievements",
+        "how have you", "how did you", "how do you", "how would you",
+        "what projects", "key achievements", "major achievement", "proud of",
         "cover letter", "additional information", "anything else",
         "introduce yourself", "about yourself", "summary", "pitch",
-        "strengths", "career goals", "why fit", "good fit", "make you suitable"
+        "strengths", "career goals", "why fit", "good fit", "make you suitable",
+        "reason for", "looking for a change", "expectations from", "challenging"
     ]
+
+    _ollama_model_checked = False
+    _ollama_model_name = None
+
+    @classmethod
+    def _get_local_ollama_model(cls):
+        """Checks once per run if a local free Ollama model is running on localhost:11434."""
+        if cls._ollama_model_checked:
+            return cls._ollama_model_name
+        cls._ollama_model_checked = True
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=0.5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                models = data.get("models") or []
+                if models:
+                    cls._ollama_model_name = models[0].get("name")
+        except Exception:
+            cls._ollama_model_name = None
+        return cls._ollama_model_name
+
+    @classmethod
+    def _ask_llm_if_available(cls, prompt: str) -> str:
+        """
+        Optional 100% free local/user-key LLM reasoning for truly novel open-ended questions.
+        Returns None immediately if no local Ollama model or GEMINI_API_KEY is configured.
+        """
+        # 1. Local Ollama (100% Free, private, zero API key)
+        ollama_model = cls._get_local_ollama_model()
+        if ollama_model:
+            try:
+                payload = json.dumps({
+                    "model": ollama_model,
+                    "prompt": prompt,
+                    "stream": False,
+                    "options": {"temperature": 0.3, "num_predict": 160}
+                }).encode("utf-8")
+                req = urllib.request.Request(
+                    "http://127.0.0.1:11434/api/generate",
+                    data=payload,
+                    headers={"Content-Type": "application/json"}
+                )
+                with urllib.request.urlopen(req, timeout=8) as r:
+                    res = json.loads(r.read().decode("utf-8"))
+                    txt = (res.get("response") or "").strip()
+                    if txt:
+                        return txt
+            except Exception:
+                pass
+
+        # 2. Gemini API if user provided GEMINI_API_KEY
+        gemini_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        if gemini_key:
+            try:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={gemini_key}"
+                payload = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
+                req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=6) as r:
+                    res = json.loads(r.read().decode("utf-8"))
+                    txt = res["candidates"][0]["content"]["parts"][0]["text"].strip()
+                    if txt:
+                        return txt
+            except Exception:
+                pass
+
+        return None
 
     @classmethod
     def clean_question_text(cls, raw_text: str) -> str:
         """Strip validation error strings and extra whitespace from a form label/container."""
         if not raw_text:
             return ""
-        text = raw_text
         noise_phrases = [
             "this field is required",
             "please enter a valid answer",
@@ -47,7 +127,7 @@ class QuestionAnswerer:
             "required",
         ]
         lines = []
-        for line in text.splitlines():
+        for line in raw_text.splitlines():
             l_clean = line.strip()
             l_lower = l_clean.lower()
             if not l_clean:
@@ -76,15 +156,14 @@ class QuestionAnswerer:
         Determine whether a question expects a descriptive paragraph vs a short factual value.
         CRITICAL: Never confuse 'Current CTC*' or 'Expected CTC*' textareas with open-ended questions!
         """
-        # Short factual labels are NEVER open-ended, even if rendered as a <textarea>
         short_factual_cues = [
             "ctc", "salary", "compensation", "package", "remuneration", "stipend",
             "notice period", "notice", "phone", "mobile", "email", "linkedin",
             "github", "portfolio", "website", "postal", "zip", "pin code",
             "cgpa", "gpa", "percentage", "graduation year", "university", "college",
-            "current company", "current title", "current location", "city"
+            "current company", "current title", "current location", "city",
+            "hours per week", "languages known", "referred by"
         ]
-        # Only override short_factual if it explicitly asks "why" or "describe"
         has_open_cue = any(cue in q_lower for cue in cls.OPEN_ENDED_CUES)
         if not has_open_cue and any(fc in q_lower for fc in short_factual_cues):
             return False
@@ -92,9 +171,8 @@ class QuestionAnswerer:
         if has_open_cue:
             return True
 
-        # Long question wording in a textarea (e.g. > 60 chars and not a yes/no or numeric count)
-        if is_textarea and len(q_lower) > 65 and not any(
-            k in q_lower for k in ["how many years", "comfortable to work", "willing to relocate", "yes or no"]
+        if is_textarea and len(q_lower) > 55 and not any(
+            k in q_lower for k in ["how many years", "how many months", "comfortable to work", "willing to relocate", "yes or no"]
         ):
             return True
 
@@ -108,9 +186,11 @@ class QuestionAnswerer:
         job_context: dict = None,
         is_num: bool = False,
         is_textarea: bool = False,
+        is_date: bool = False,
+        platform: str = "LinkedIn",
     ) -> str:
         """
-        Returns the most accurate, meaningful answer for ANY <input> or <textarea>.
+        Returns the most accurate, thoughtful answer for ANY <input> or <textarea>.
         """
         job_context = job_context or {}
         job_title = job_context.get("title") or "this role"
@@ -119,6 +199,14 @@ class QuestionAnswerer:
 
         q_clean = cls.clean_question_text(question_text)
         q = q_clean.lower()
+
+        # 0. Date input fields
+        if is_date:
+            if any(w in q for w in ["graduation", "completion", "end"]):
+                return "2026-08-01"
+            if any(w in q for w in ["start", "join", "available"]):
+                return (datetime.date.today() + datetime.timedelta(days=15)).strftime("%Y-%m-%d")
+            return (datetime.date.today() + datetime.timedelta(days=15)).strftime("%Y-%m-%d")
 
         phone_val = (user_data.get("phone") or "7988105180").strip()
 
@@ -140,17 +228,33 @@ class QuestionAnswerer:
                 return user_data.get("expected_salary_lpa", "12")
             return user_data.get("expected_salary", "1200000")
 
-        # 4. Notice Period / Availability
-        if any(w in q for w in ["notice", "joining", "how soon can you", "earliest start", "availability to join"]):
+        # 4. Notice Period / Availability / Joining Date
+        if any(w in q for w in ["notice", "joining", "how soon can you", "earliest start", "availability to join", "start date"]):
             if is_num or "days" in q:
                 return user_data.get("notice_period", "15")
             return f"{user_data.get('notice_period', '15')} days" if is_textarea else user_data.get("notice_period", "15")
 
-        # 5. Open-ended descriptive questions (Job-Aware & Resume-Backed!)
+        # 5. Negative/Conditional questions that should clearly be "No"
+        if any(w in q for w in [
+            "other offer", "another offer", "hold any offer", "holding any offer",
+            "visa sponsorship", "require sponsorship", "need sponsorship",
+            "currently serving notice", "serving notice"
+        ]):
+            return "No"
+
+        # 6. Open-ended descriptive questions (Job-Aware & Resume-Backed!)
         if cls.is_open_ended_question(q, is_textarea=is_textarea):
             return cls._generate_meaningful_answer(q_clean, job_title, company_name, job_desc, user_data)
 
-        # 6. Numeric / Skill / Experience duration fields
+        # 7. Top Skills / Key Skills / Tech Stack listing questions
+        if any(w in q for w in ["key skills", "top skills", "technical skills", "tech stack", "skills do you have", "primary skills"]):
+            matched = cls.extract_matching_skills(q_clean, job_title, job_desc)
+            return ", ".join(matched)
+
+        # 8. Numeric / Skill / Experience duration fields
+        if any(w in q for w in ["hours per week", "weekly hours", "hours a week"]):
+            return "40"
+
         has_month = any(w in q for w in ["month", "months"])
         has_exp = any(w in q for w in [
             "year", "experience", "exp", "scale", "rating", "score", "tenure", "duration",
@@ -169,15 +273,27 @@ class QuestionAnswerer:
                 return user_data.get("experience_months", "6")
             return user_data.get("experience_years", "1")
 
-        # 7. URLs
+        # 9. URLs
         if "linkedin" in q:
             return user_data.get("linkedin_url", "https://www.linkedin.com/in/prathamsharma2")
         if "github" in q or "git " in q:
             return user_data.get("github_url", "https://github.com/Prathamsharma2")
-        if any(w in q for w in ["website", "portfolio", "url", "blog"]):
+        if any(w in q for w in ["website", "portfolio", "url", "blog", "project link"]):
             return user_data.get("portfolio_url", "https://github.com/Prathamsharma2")
 
-        # 8. Location / Address
+        # 10. Languages / Shift / Source / Referral / Preferred Location
+        if any(w in q for w in ["language", "languages"]):
+            return "English, Hindi"
+        if any(w in q for w in ["preferred shift", "shift preference"]):
+            return "Day Shift / Flexible"
+        if any(w in q for w in ["hear about", "how did you find", "source"]):
+            return platform
+        if any(w in q for w in ["referred by", "referral", "referrer"]):
+            return "None"
+        if any(w in q for w in ["preferred location", "preferred city", "preferred work location"]):
+            return "Gurugram, Bengaluru, Hyderabad, Remote"
+
+        # 11. Location / Address / Willingness
         if any(w in q for w in ["comfortable", "willing", "relocate", "commute", "hybrid", "onsite", "on-site", "shift", "travel", "authorized", "eligible"]):
             return "Yes"
         if any(w in q for w in ["country", "nation"]):
@@ -193,7 +309,7 @@ class QuestionAnswerer:
         if any(w in q for w in ["location", "address"]):
             return user_data.get("address", "Haryana, India")
 
-        # 9. Education
+        # 12. Education
         if any(w in q for w in ["school", "university", "college", "institution", "academy"]):
             return user_data.get("university", "Chitkara University")
         if any(w in q for w in ["degree", "qualification"]) and "agree" not in q:
@@ -209,7 +325,7 @@ class QuestionAnswerer:
         if any(w in q for w in ["gpa", "cgpa", "grade", "marks"]):
             return user_data.get("gpa", "8.5")
 
-        # 10. Work History
+        # 13. Work History & Profile Headline
         if any(w in q for w in ["employer", "organization", "most recent company", "current company", "previous company"]) or ("company" in q and "about" not in q and "size" not in q):
             return user_data.get("current_company", "Quikry")
         if any(w in q for w in ["designation", "job title", "current title", "recent title", "role title"]):
@@ -218,14 +334,19 @@ class QuestionAnswerer:
             if any(k in job_title.lower() for k in ["data", "analyst", "scientist", "ml", "ai"]):
                 return "Computer Science Engineer | Data Science, Python, SQL, Machine Learning & GenAI"
             return "Computer Science Engineer | Full-Stack Developer (Python, React, FastAPI, Node.js)"
+        if any(w in q for w in ["certification", "certifications", "certificate"]):
+            return "Oracle Certified Generative AI Professional (OCI 2025), TATA GenAI Data Analytics, Deloitte Data Analytics, JPMorgan Chase Software Engineering."
 
-        # 11. Generic fallback
+        # 14. Smart Fallback for ANY unforeseen custom question
         if is_num:
             return "1"
         if is_textarea:
             return cls._generate_meaningful_answer(q_clean, job_title, company_name, job_desc, user_data)
-        if any(w in q for w in ["do you", "are you", "have you", "can you", "will you"]):
+        if any(q.startswith(w) or f" {w} " in q for w in ["do you", "are you", "have you", "can you", "will you", "would you", "is it"]):
             return "Yes"
+        # Short text question with unfamiliar wording -> try intelligent job-context response
+        if "?" in q_clean or len(q_clean.split()) >= 5:
+            return cls._generate_meaningful_answer(q_clean, job_title, company_name, job_desc, user_data)
         return "Yes"
 
     @classmethod
@@ -239,18 +360,6 @@ class QuestionAnswerer:
         matched_skills = cls.extract_matching_skills(question_text, job_title, job_desc)
         skills_str = ", ".join(matched_skills[:5])
 
-        combined_jd = f"{question_text} {job_title} {job_desc}".lower()
-        is_ds_or_analytics = any(k in combined_jd for k in [
-            "data analyst", "data scientist", "analytics", "sql", "pandas",
-            "powerbi", "tableau", "eda", "statistics", "forecasting", "modeling"
-        ])
-        is_genai = any(k in combined_jd for k in [
-            "genai", "generative ai", "llm", "langchain", "rag", "pinecone", "nlp", "agent"
-        ])
-        is_web = any(k in combined_jd for k in [
-            "react", "node", "full stack", "fullstack", "frontend", "backend", "fastapi", "django", "web"
-        ])
-
         # Explicitly asks for a full cover letter
         if "cover letter" in q:
             return user_data.get("cover_letter", "").strip() or (
@@ -260,23 +369,60 @@ class QuestionAnswerer:
                 f"Sincerely,\nPratham Sharma | 7988105180"
             )
 
-        # Pick strongest relevant proof point from Pratham's real resume
-        if is_genai:
+        # Optional free local/Gemini LLM synthesis for truly bespoke questions
+        llm_prompt = (
+            f"Answer this job application screening question concisely (2-4 sentences, first person, factual, confident, no placeholders) "
+            f"using ONLY the candidate's verified details.\n"
+            f"Role: {job_title} at {company}\n"
+            f"Job Context: {(job_desc or '')[:700]}\n"
+            f"{cls.RESUME_SUMMARY}\n"
+            f"Question: {question_text}\n"
+            f"Answer:"
+        )
+        llm_ans = cls._ask_llm_if_available(llm_prompt)
+        if llm_ans and len(llm_ans) > 15:
+            return llm_ans
+
+        # Deterministic Deep Semantic Matching against Question + Job Description + Resume
+        combined_jd = f"{question_text} {job_title} {job_desc}".lower()
+        is_ds_or_analytics = any(k in combined_jd for k in [
+            "data analyst", "data scientist", "analytics", "sql", "pandas",
+            "powerbi", "tableau", "eda", "statistics", "forecasting", "modeling", "excel", "visualization"
+        ])
+        is_genai = any(k in combined_jd for k in [
+            "genai", "generative ai", "llm", "langchain", "rag", "pinecone", "nlp", "agent", "prompt"
+        ])
+        is_web = any(k in combined_jd for k in [
+            "react", "node", "full stack", "fullstack", "frontend", "backend", "fastapi", "django", "web", "api"
+        ])
+
+        # Specific question-topic proofs from Pratham's verified resume
+        if any(k in q for k in ["sql", "database", "postgres", "mongodb", "query"]):
+            proof = (
+                "I regularly use SQL, PostgreSQL, and MongoDB alongside Python/Pandas to query, clean, and structure "
+                "real-world datasets at SkyBrisk and build scalable data layers in projects like my AI Transport Management System."
+            )
+        elif any(k in q for k in ["powerbi", "tableau", "visualization", "dashboard", "eda", "excel"]):
+            proof = (
+                "During my Data Science Internship at SkyBrisk and Deloitte/TATA Data Analytics simulations, I performed "
+                "exploratory data analysis (EDA) with Pandas/NumPy and built clear PowerBI and Tableau visualizations to turn raw data into business insights."
+            )
+        elif is_genai or any(k in q for k in ["llm", "rag", "langchain", "nlp", "generative"]):
             proof = (
                 "As a Software Engineer at Quikry and creator of the Nexora AI Automation Suite, I built a GenAI "
-                "medical assistant, fine-tuned LLMs on real datasets, and deployed LangChain + Pinecone + FastAPI pipelines "
+                "medical assistant, fine-tuned LLMs and ML models on real datasets, and deployed LangChain + Pinecone + FastAPI pipelines "
                 "that improved workflow efficiency by 50%."
             )
         elif is_ds_or_analytics:
             proof = (
                 "As a Data Science Intern at SkyBrisk, I performed end-to-end data cleaning, exploratory data analysis (EDA) "
                 "using Python, Pandas, NumPy, and SQL, and built machine learning models that translated raw datasets into "
-                "actionable business insights and dashboards."
+                "actionable business insights and reports."
             )
         elif is_web:
             proof = (
-                "Through my roles at Quikry and Launched Global, I built scalable React.js frontends and high-performance "
-                "FastAPI/Django/Node.js backend APIs, including an AI Transport Management platform with 60+ operational views."
+                "Through my work at Quikry and Launched Global, I built responsive React.js frontends and high-performance "
+                "FastAPI/Django/Node.js backend APIs, including an AI Transport Management desktop/web platform with 60+ operational workflows."
             )
         else:
             proof = (
@@ -284,43 +430,54 @@ class QuestionAnswerer:
                 "Python backends, data analytics pipelines, and ML-powered automation tools."
             )
 
-        # Tailor opening directly to what the question asks
         article = "an" if job_title[:1].lower() in ("a", "e", "i", "o", "u") else "a"
-        if any(w in q for w in ["why do you want", "why are you interested", "why " + company.lower(), "why this role", "why join"]):
+
+        # Tailor opening directly to the intent of the question
+        if any(w in q for w in ["why do you want", "why are you interested", "why " + company.lower(), "why this role", "why join", "what excites", "what interests"]):
             return (
                 f"I am excited to join {company} as {article} {job_title} because the role directly aligns with my background "
-                f"in {skills_str}. {proof} I am eager to bring this hands-on execution mindset to {company}'s projects "
-                f"and deliver fast, reliable results."
+                f"in {skills_str}. {proof} I look forward to bringing this hands-on execution mindset to {company}'s projects."
             )
 
         if any(w in q for w in ["why should we hire", "good fit", "make you suitable", "strengths", "add value"]):
             return (
-                f"I bring a strong blend of {skills_str} backed by real production delivery. {proof} "
+                f"I bring practical proficiency in {skills_str} backed by real production delivery. {proof} "
                 f"I adapt quickly to new engineering and analytical workflows, write clean maintainable code, and can join within 15 days."
             )
 
-        if any(w in q for w in ["project", "achievement", "built", "worked on"]):
+        if any(w in q for w in ["reason for", "looking for a change", "why leaving"]):
             return (
-                f"For the {job_title} role, a key relevant experience is my work using {skills_str}: {proof}"
+                f"I am seeking a full-time {job_title} opportunity at a growth-oriented organization like {company} where I can apply "
+                f"my skills in {skills_str} to solve larger, production-scale challenges."
             )
 
-        if any(w in q for w in ["describe your", "experience with", "explain your", "how have you", "tell us about"]):
+        if any(w in q for w in ["challenging", "challenge", "problem you solved", "difficult"]):
             return (
-                f"I have practical hands-on experience applying {skills_str} in production environments. {proof} "
+                f"A key challenge I solved was automating multi-step workflows and noisy real-world data processing using {skills_str}. "
+                f"{proof} By structuring clean pipelines and iterative evaluation, we achieved measurable gains in accuracy and 50% higher efficiency."
+            )
+
+        if any(w in q for w in ["project", "achievement", "built", "worked on", "proud"]):
+            return (
+                f"For the {job_title} role, a directly relevant highlight is my work using {skills_str}: {proof}"
+            )
+
+        if any(w in q for w in ["describe your", "experience with", "explain your", "how have you", "how do you", "how would you", "tell us about"]):
+            return (
+                f"I have hands-on experience applying {skills_str} in production environments. {proof} "
                 f"This directly prepares me to contribute to the {job_title} responsibilities at {company}."
             )
 
-        # Default meaningful job-aware summary
         return (
             f"For the {job_title} position at {company}, I bring practical skills in {skills_str}. {proof} "
-            f"I am pursuing my B.E. in Computer Science at Chitkara University (8.5 GPA) and am available to join within 15 days."
+            f"I am completing my B.E. in Computer Science at Chitkara University (8.5 GPA) and am available within 15 days."
         )
 
     @classmethod
-    def choose_best_radio_option(cls, question_text: str, option_texts: list, job_context: dict = None) -> int:
+    def choose_best_option(cls, question_text: str, option_texts: list, job_context: dict = None, platform: str = "LinkedIn") -> int:
         """
-        Given a radio group's question text and option labels, returns the 0-based index
-        of the smartest option matching Pratham's real profile and the job context.
+        Unified intelligent option selector for Radio Buttons, <select> Dropdowns, and Artdeco Comboboxes.
+        Returns the 0-based index of the best option matching Pratham's profile and the question intent.
         """
         if not option_texts:
             return 0
@@ -328,45 +485,114 @@ class QuestionAnswerer:
         q = cls.clean_question_text(question_text).lower()
         opts_lower = [o.strip().lower() for o in option_texts]
 
-        # 1. Visa / Sponsorship / Work Permit -> Prefer "No"
+        def _is_placeholder(o_txt):
+            return not o_txt or o_txt in ("select", "select an option", "choose", "choose an option", "-- select --", "please select")
+
+        # 1. Country / Phone code -> India / +91
+        if any(w in q for w in ["country", "phone country", "country code", "citizenship", "nationality"]):
+            for i, o in enumerate(opts_lower):
+                if "india" in o or "+91" in o or o == "in":
+                    return i
+
+        # 2. Visa / Sponsorship / Work Permit -> Prefer "No"
         if any(w in q for w in ["sponsor", "visa", "immigration", "work permit"]):
             for i, o in enumerate(opts_lower):
-                if o == "no" or o.startswith("no ") or "do not" in o or "not require" in o:
+                if not _is_placeholder(o) and (o == "no" or o.startswith("no ") or o.startswith("no,") or "do not" in o or "not require" in o):
                     return i
 
-        # 2. Disability / Veteran / Demographic -> Prefer "Decline" / "Prefer not" / "No"
-        if any(w in q for w in ["disability", "veteran", "gender", "race", "ethnicity", "diversity"]):
+        # 3. Other Job Offers / Serving Notice -> Prefer "No"
+        if any(w in q for w in ["other offer", "another offer", "hold any offer", "currently serving"]):
             for i, o in enumerate(opts_lower):
-                if any(d in o for d in ["decline", "prefer not", "wish not", "don't wish", "no"]):
+                if not _is_placeholder(o) and (o == "no" or o.startswith("no ") or "not" in o):
                     return i
 
-        # 3. Notice Period / Availability questions (e.g. Below 30 days, Above 30 days, Immediate Joiner)
-        if any(w in q for w in ["notice", "join", "serving", "availability"]) or any(
-            any(k in o for k in ["30 days", "15 days", "immediate", "days"]) for o in opts_lower
+        # 4. Disability / Veteran / Diversity -> Prefer "Decline" / "Prefer not" / "No"
+        if any(w in q for w in ["disability", "veteran", "race", "ethnicity", "diversity"]):
+            for i, o in enumerate(opts_lower):
+                if any(d in o for d in ["decline", "prefer not", "wish not", "don't wish", "do not wish", "no"]):
+                    return i
+
+        # 5. Gender -> Prefer Male or Prefer not to say
+        if "gender" in q:
+            for kw in ["male", "prefer not", "decline"]:
+                for i, o in enumerate(opts_lower):
+                    if (kw == "male" and (o == "male" or o == "man")) or (kw != "male" and kw in o):
+                        return i
+
+        # 6. Notice Period / Availability questions (e.g. Below 30 days, Above 30 days, Immediate Joiner)
+        if any(w in q for w in ["notice", "join", "serving", "availability", "earliest"]) or any(
+            any(k in o for k in ["30 days", "15 days", "immediate", "60 days", "90 days"]) for o in opts_lower
         ):
             for kw in ["immediate", "15 days", "below 30", "less than 30", "0-15", "0 to 15", "0-30", "within 30", "1 month", "30 days"]:
                 for i, o in enumerate(opts_lower):
                     if kw in o:
                         return i
 
-        # 4. Experience range radio buttons (0-1 years, < 1 year, 6 months, 1-2 years)
-        if any(w in q for w in ["experience", "years"]) or any("year" in o or "month" in o for o in opts_lower):
-            for kw in ["0-1", "0 - 1", "0 to 1", "6 month", "less than 1", "< 1", "<1", "fresher", "1 year", "0-2", "1-2"]:
+        # 7. Current vs Expected Salary / CTC dropdowns
+        if any(w in q for w in ["salary", "ctc", "compensation", "remuneration", "package"]):
+            is_current = any(w in q for w in ["current", "present", "existing", "drawn", "fixed"])
+            if is_current:
+                for kw in ["0 lpa", "0 lac", "0-", "0 -", "< 3", "<3", "less than 3", "fresher", "0"]:
+                    for i, o in enumerate(opts_lower):
+                        if kw in o and not _is_placeholder(o):
+                            return i
+            else:
+                for kw in ["12", "10-15", "10 - 15", "10-12", "12-15", "12 lpa", "1200000"]:
+                    for i, o in enumerate(opts_lower):
+                        if kw in o and not _is_placeholder(o):
+                            return i
+
+        # 8. Experience range (0-1 years, < 1 year, 6 months, 1-2 years)
+        if any(w in q for w in ["experience", "years", "tenure", "total exp"]) or any("year" in o or "month" in o for o in opts_lower):
+            for kw in ["0-1", "0 - 1", "0 to 1", "6 month", "less than 1", "< 1", "<1", "fresher", "entry", "1 year", "0-2", "1-2"]:
+                for i, o in enumerate(opts_lower):
+                    if kw in o and not _is_placeholder(o):
+                        return i
+
+        # 9. Degree / Education
+        if any(w in q for w in ["degree", "education", "qualification", "highest"]):
+            for kw in ["bachelor", "b.e", "b.tech", "undergraduate", "engineering", "graduate", "yes"]:
+                for i, o in enumerate(opts_lower):
+                    if kw in o and not _is_placeholder(o):
+                        return i
+
+        # 10. Graduation Year
+        if any(w in q for w in ["graduation", "completion", "end year", "to year", "passing"]):
+            for i, o in enumerate(opts_lower):
+                if "2026" in o:
+                    return i
+
+        # 11. Language / Skill Proficiency -> Professional / Fluent / Advanced (NEVER "None"!)
+        if any(w in q for w in ["proficiency", "fluency", "english", "language", "level of", "skill level"]):
+            for kw in ["native", "bilingual", "full professional", "professional", "fluent", "advanced", "intermediate", "working"]:
                 for i, o in enumerate(opts_lower):
                     if kw in o:
                         return i
 
-        # 5. Degree / Education radio buttons
-        if any(w in q for w in ["degree", "education", "qualification", "graduate"]):
-            for kw in ["bachelor", "b.e", "b.tech", "undergraduate", "yes"]:
+        # 12. Source / How did you hear about us
+        if any(w in q for w in ["hear about", "how did you", "source"]):
+            for kw in [platform.lower(), "linkedin", "naukri", "job board", "website", "career", "online", "other"]:
                 for i, o in enumerate(opts_lower):
                     if kw in o:
                         return i
 
-        # 6. Willingness / Relocation / Work from City / Hybrid / Onsite / Skills / General Yes-No
-        # Note: Only check "no" for night shift or bond if user prefers; usually "Yes" is needed to pass screening
+        # 13. Willingness / Relocation / Work from City / Hybrid / Onsite / Authorization / General Yes-No
         for i, o in enumerate(opts_lower):
+            if _is_placeholder(o):
+                continue
             if o == "yes" or o.startswith("yes,") or o.startswith("yes ") or "authorized" in o or "i agree" in o or "i consent" in o:
                 return i
 
+        # 14. Last fallback: first non-placeholder option (skipping "None" if better choices exist)
+        for i, o in enumerate(opts_lower):
+            if not _is_placeholder(o) and o != "none":
+                return i
+        for i, o in enumerate(opts_lower):
+            if not _is_placeholder(o):
+                return i
         return 0
+
+    @classmethod
+    def choose_best_radio_option(cls, question_text: str, option_texts: list, job_context: dict = None) -> int:
+        """Backwards-compatible alias for choose_best_option."""
+        return cls.choose_best_option(question_text, option_texts, job_context=job_context)

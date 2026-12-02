@@ -397,9 +397,10 @@ class NaukriApplier:
                         is_num = (inp.get_attribute("type") or "").lower() == "number"
                         ans = QuestionAnswerer.answer_text_or_textarea(
                             full_q, user_data, job_context=job_context,
-                            is_num=is_num, is_textarea=(tag == "textarea")
+                            is_num=is_num, is_textarea=(tag == "textarea"), platform="Naukri"
                         )
                         inp.fill(ans)
+                        print(f"  💬 [Naukri] Q: '{full_q[:45]}' -> A: '{ans[:50]}'")
                         made_progress = True
                     except Exception:
                         pass
@@ -418,7 +419,7 @@ class NaukriApplier:
                         except Exception:
                             pass
                     if visible_radios and not any(r.is_checked() for r in visible_radios):
-                        idx = QuestionAnswerer.choose_best_radio_option(drawer_q, opt_labels, job_context=job_context)
+                        idx = QuestionAnswerer.choose_best_option(drawer_q, opt_labels, job_context=job_context, platform="Naukri")
                         target = visible_radios[idx]
                         try:
                             target.evaluate("el => (el.labels?.[0] || el.closest('label') || el).click()")
