@@ -36,11 +36,13 @@ class JobSearcher:
     # ==========================================
     # 1. LINKEDIN EASY APPLY (100% Free)
     # ==========================================
-    def _build_linkedin_jobs(self, role, location="India", count=25, time_filter=None):
+    def _build_linkedin_jobs(self, role, location="India", count=25, time_filter="r604800", exp_filter="1,2,3"):
         """
         Build LinkedIn Easy Apply job URLs for a given role.
-        LinkedIn Easy Apply filter: f_AL=true
-        Includes geoId=102713980 for India to avoid local geofencing.
+        - f_AL=true: Easy Apply
+        - f_E=1,2,3: Internship, Entry level, Associate (matches 6 months experience)
+        - f_TPR=r604800: Past 7 days (fresh listings for early applicant / Premium advantage)
+        - geoId=102713980: India
         """
         query = urllib.parse.quote(role)
         loc = urllib.parse.quote(location)
@@ -50,6 +52,8 @@ class JobSearcher:
             f"https://www.linkedin.com/jobs/search/"
             f"?keywords={query}&location={loc}{geo_id}&f_AL=true"
         )
+        if exp_filter:
+            base += f"&f_E={urllib.parse.quote(exp_filter)}"
         if time_filter:
             base += f"&f_TPR={time_filter}"
 

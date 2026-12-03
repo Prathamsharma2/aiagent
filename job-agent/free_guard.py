@@ -30,14 +30,13 @@ class FreeGuard:
 
     PAID_BUTTON_TEXTS = [
         "pay now",
-        "subscribe",
-        "upgrade",
+        "subscribe to apply",
+        "upgrade to apply",
         "buy credits",
         "checkout",
         "make payment",
         "get fastforward",
-        "try premium for ₹",
-        "try premium for $"
+        "pay to apply"
     ]
 
     @classmethod

@@ -8,6 +8,7 @@ from cover_letter import CoverLetterGenerator
 from resume_router import ResumeRouter
 from free_guard import FreeGuard
 from question_answerer import QuestionAnswerer
+from linkedin_premium import LinkedInPremiumTools
 
 class JobApplier:
     def __init__(self, use_tor=False, cover_letter_gen=None, resume_router=None):
@@ -22,6 +23,7 @@ class JobApplier:
         script_dir = os.path.dirname(os.path.abspath(__file__))
         self.data_dir = os.path.join(script_dir, "data")
         os.makedirs(self.data_dir, exist_ok=True)
+        self.premium = LinkedInPremiumTools(data_dir=self.data_dir)
         self.applied_file = os.path.join(self.data_dir, "applied_job_ids.json")
         self.applied_ids = self._load_applied_ids()
         self.session_skipped_ids = set()
@@ -823,9 +825,16 @@ class JobApplier:
             link = entry.get("link")
 
             try:
-                # 1. Quick pre-check before clicking: Already applied or handled?
+                # 1. Quick pre-check before clicking: Already applied, handled, or irrelevant title?
                 if jid != "unknown" and (jid in self.applied_ids or str(jid) in self.session_skipped_ids):
                     print(f"  ⏭️ Job #{idx+1}: '{title}' (ID: {jid}) already applied/handled. Skipping...")
+                    continue
+
+                rel_ok, rel_reason = LinkedInPremiumTools.is_relevant_job(title)
+                if not rel_ok:
+                    print(f"  🎯 [Premium Filter] Skipping '{title}': {rel_reason}")
+                    if jid != "unknown":
+                        self.session_skipped_ids.add(str(jid))
                     continue
 
                 # Ensure no stray popup or overlay is blocking clicks
@@ -956,6 +965,21 @@ class JobApplier:
                 company_name, job_desc = self._extract_job_details()
                 print(f"  🏢 Company: {company_name}")
 
+                rel_jd_ok, rel_jd_reason = LinkedInPremiumTools.is_relevant_job(title, job_desc)
+                if not rel_jd_ok:
+                    print(f"  🎯 [Premium Filter] Skipping '{title}': {rel_jd_reason}")
+                    if jid != "unknown":
+                        self.session_skipped_ids.add(str(jid))
+                    continue
+
+                # Extract LinkedIn Premium insights (Top Applicant, Meet the hiring team)
+                premium_insights = LinkedInPremiumTools.extract_premium_insights(self.page)
+                if premium_insights.get("is_top_applicant"):
+                    print("  ⭐ [PREMIUM] Top Applicant match detected!")
+                if premium_insights.get("recruiters"):
+                    rec_names = ", ".join(r.get("name", "") for r in premium_insights["recruiters"])
+                    print(f"  🤝 [PREMIUM] Hiring team found: {rec_names}")
+
                 # Dynamically choose the best resume (Web Development vs Data Science)
                 active_resume_path = resume_path
                 if self.resume_router:
@@ -991,6 +1015,10 @@ class JobApplier:
                         self.mark_job_applied(jid, title)
                     applied_count += 1
                     print(f"  ✅ Applied to '{title}'! Total on this page: {applied_count}")
+                    if premium_insights.get("recruiters"):
+                        self.premium.handle_post_apply_outreach(
+                            self.browser_context, premium_insights, title, company_name, job_desc
+                        )
                     print("  😴 Resting for 4 seconds...")
                     time.sleep(4)
                 else:
