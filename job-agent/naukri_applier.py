@@ -157,9 +157,88 @@ class NaukriApplier:
     def check_login_status(self):
         return self.ensure_login()
 
+    def _discover_direct_jobs_on_page(self, search_url):
+        """
+        Loads a Naukri search URL and intercepts jobapi/v3/search to extract ONLY direct
+        1-click apply jobs (skipping slow external 'Apply on company site' redirects in 0ms).
+        Falls back to DOM cards if API payload wasn't intercepted.
+        """
+        api_payloads = []
+
+        def _capture_api(resp):
+            if "jobapi/v3/search" in resp.url:
+                try:
+                    api_payloads.append(resp.json())
+                except Exception:
+                    pass
+
+        self.page.on("response", _capture_api)
+        try:
+            self.page.goto(search_url, timeout=25000, wait_until="domcontentloaded")
+            self.page.wait_for_timeout(3500)
+        except Exception as e:
+            print(f"❌ Failed to load search page: {e}")
+            return [], 0
+        finally:
+            try:
+                self.page.remove_listener("response", _capture_api)
+            except Exception:
+                pass
+
+        candidates = []
+        if api_payloads:
+            raw_jobs = api_payloads[-1].get("jobDetails", [])
+            direct_jobs = [
+                j for j in raw_jobs
+                if not j.get("applyRedirectUrl") and not j.get("companyApplyJob")
+            ]
+            skipped_ext = len(raw_jobs) - len(direct_jobs)
+            print(f"📋 API found {len(raw_jobs)} jobs -> {len(direct_jobs)} Direct Apply ({skipped_ext} external portals auto-filtered out in 0ms)")
+            for j in direct_jobs:
+                jd_url = j.get("jdURL") or ""
+                if jd_url and not jd_url.startswith("http"):
+                    jd_url = f"https://www.naukri.com{jd_url}"
+                if not jd_url:
+                    continue
+                candidates.append({
+                    "job_id": str(j.get("jobId") or jd_url.split("?")[0].split("-")[-1]),
+                    "title": (j.get("title") or "Job Role").strip(),
+                    "company": (j.get("companyName") or "Unknown Company").strip(),
+                    "url": jd_url,
+                })
+            return candidates, len(raw_jobs)
+
+        # DOM Fallback
+        tuples = self.page.query_selector_all("div.srp-jobtuple-wrapper")
+        print(f"📋 Found {len(tuples)} job cards on this page.")
+        for t in tuples:
+            try:
+                title_elem = t.query_selector("a.title")
+                comp_elem = t.query_selector("a.comp-name")
+                if not title_elem:
+                    continue
+                job_url = title_elem.get_attribute("href")
+                if not job_url:
+                    continue
+                job_title = title_elem.inner_text().strip()
+                company_name = comp_elem.inner_text().strip() if comp_elem else "Unknown Company"
+                job_id = job_url.split("?")[0].strip().split("-")[-1]
+                if not job_id.isdigit():
+                    job_id = f"{company_name}_{job_title}".replace(" ", "_")
+                candidates.append({
+                    "job_id": job_id,
+                    "title": job_title,
+                    "company": company_name,
+                    "url": job_url,
+                })
+            except Exception:
+                continue
+        return candidates, len(tuples)
+
     def apply_all_on_search_page(self, search_url, user_data, max_apply_per_page=10):
         """
         Search and apply for jobs on Naukri with 100% Free Guarantee.
+        Uses API pre-filtering + page-2 fallback to apply rapidly without opening external redirects.
         """
         self.start_session()
         self.ensure_login()
@@ -167,55 +246,43 @@ class NaukriApplier:
             self.page.bring_to_front()
         except Exception:
             pass
-        print(f"\n🔍 [Naukri] Opening: {search_url}")
-        
-        try:
-            self.page.goto(search_url, timeout=25000, wait_until="domcontentloaded")
-            self.page.wait_for_timeout(3000)
-        except Exception as e:
-            print(f"❌ Failed to load search page: {e}")
-            return 0
-
-        # Collect job tuples
-        tuples = self.page.query_selector_all("div.srp-jobtuple-wrapper")
-        print(f"📋 Found {len(tuples)} job cards on this page.")
-        if not tuples:
-            return 0
 
         applied_count = 0
+        # Try page 1 and page 2 if page 1 didn't have enough direct apply jobs
+        base_part, _, query_part = search_url.partition("?")
+        page_urls = [search_url]
+        if base_part and not base_part.endswith("-2"):
+            p2 = f"{base_part}-2" + (f"?{query_part}" if query_part else "")
+            page_urls.append(p2)
 
-        for idx, t in enumerate(tuples):
+        for p_idx, cur_url in enumerate(page_urls):
             if applied_count >= max_apply_per_page:
-                print(f"🛑 Reached page limit of {max_apply_per_page} applications.")
                 break
+            print(f"\n🔍 [Naukri] Opening (Page {p_idx+1}): {cur_url}")
+            candidates, raw_total = self._discover_direct_jobs_on_page(cur_url)
+            if not candidates and raw_total == 0:
+                continue
 
-            try:
-                title_elem = t.query_selector("a.title")
-                comp_elem = t.query_selector("a.comp-name")
-                if not title_elem:
-                    continue
+            for idx, item in enumerate(candidates):
+                if applied_count >= max_apply_per_page:
+                    print(f"🛑 Reached page limit of {max_apply_per_page} applications.")
+                    break
 
-                job_title = title_elem.inner_text().strip()
-                company_name = comp_elem.inner_text().strip() if comp_elem else "Unknown Company"
-                job_url = title_elem.get_attribute("href")
-                if not job_url:
-                    continue
-
-                # Unique Job Identifier
-                job_id = job_url.split("?")[0].strip().split("-")[-1]
-                if not job_id.isdigit():
-                    job_id = f"{company_name}_{job_title}".replace(" ", "_")
+                job_id = item["job_id"]
+                job_title = item["title"]
+                company_name = item["company"]
+                job_url = item["url"]
 
                 if job_id in self.applied_ids:
                     print(f"⏭️ Skipping already applied job: {job_title} @ {company_name}")
                     continue
 
-                print(f"\n🎯 [{idx+1}/{len(tuples)}] Processing: {job_title} @ {company_name}")
+                print(f"\n🎯 [{idx+1}/{len(candidates)}] Direct Apply: {job_title} @ {company_name}")
 
                 # Open job in new tab to preserve search results page
                 job_page = self.browser.new_page()
                 job_page.add_init_script("delete Object.getPrototypeOf(navigator).webdriver")
-                
+
                 try:
                     job_page.goto(job_url, timeout=20000, wait_until="domcontentloaded")
                     job_page.wait_for_timeout(2500)
@@ -247,17 +314,21 @@ class NaukriApplier:
                         job_page.close()
                         continue
 
-                    # If external company site
                     if "company site" in btn_text.lower():
-                        print(f"ℹ️ Job redirects to external company portal ('{btn_text}').")
-                        # We can either log it or click; let's record and skip to prioritize 1-click
-                        print("⏩ Skipping external portal redirect to focus on direct 1-click free apply.")
+                        print("⏩ External company site redirect -> Skipping.")
                         job_page.close()
                         continue
 
                     print(f"⚡ Clicking '{btn_text}'...")
                     apply_btn.click()
-                    job_page.wait_for_timeout(3000)
+                    try:
+                        job_page.wait_for_timeout(3000)
+                    except Exception:
+                        pass
+
+                    if job_page.is_closed():
+                        print(f"ℹ️ Job tab closed automatically after clicking Apply for {job_title}.")
+                        continue
 
                     # 3. Post-Click Free Verification
                     is_paid, reason = FreeGuard.check_page_for_paid(job_page)
@@ -295,7 +366,6 @@ class NaukriApplier:
                         except Exception:
                             pass
 
-                    # If button text changed to Applied
                     if not applied:
                         btn_after = job_page.query_selector("#apply-button, button.apply-button")
                         if btn_after and "applied" in btn_after.inner_text().strip().lower():
@@ -316,12 +386,7 @@ class NaukriApplier:
                     except Exception:
                         pass
 
-                # Polite delay between applications
-                time.sleep(random.uniform(2.0, 4.0))
-
-            except Exception as e:
-                print(f"⚠️ Error processing tuple: {e}")
-                continue
+                time.sleep(random.uniform(1.5, 3.0))
 
         return applied_count
 
@@ -330,8 +395,14 @@ class NaukriApplier:
         Handles multi-step Naukri chatbot drawer and screening questionnaires cleanly
         using QuestionAnswerer and verified resume data.
         """
-        for step in range(6):
+        last_answers = []
+        invalid_count = 0
+
+        for step in range(8):
             try:
+                if page.is_closed():
+                    return False
+
                 # 0. Check if already applied!
                 for s in [
                     "text=Tips to Improve Your Future Applies",
@@ -366,6 +437,13 @@ class NaukriApplier:
                 except Exception:
                     pass
 
+                is_invalid_retry = "invalid" in drawer_q.lower()
+                if is_invalid_retry:
+                    invalid_count += 1
+                    if invalid_count >= 3:
+                        print("  ⚠️ Naukri chatbot rejected input repeatedly -> Moving on cleanly.")
+                        break
+
                 made_progress = False
 
                 # 3. Answer visible text/number inputs or chat input box
@@ -373,34 +451,61 @@ class NaukriApplier:
                     ".chatbot_Drawer input[type='text'], .chatbot_Drawer input[type='number'], "
                     ".chatbot_Drawer textarea, .chatbot_Drawer [contenteditable='true'], "
                     "div[class*='chatbot'] input:not([type='file']):not([type='radio']):not([type='checkbox']), "
-                    "div[class*='chatbot'] textarea, input[type='text'], input[type='number']"
+                    "div[class*='chatbot'] textarea"
                 )
                 for inp in inputs:
                     try:
                         if not inp.is_visible():
                             continue
                         placeholder = (inp.get_attribute("placeholder") or "").lower()
+                        data_ph = (inp.get_attribute("data-placeholder") or "").lower()
+                        cls_str = (inp.get_attribute("class") or "").lower()
                         # Skip search bar in Naukri top navbar!
-                        if "search jobs" in placeholder or "enter keyword" in placeholder or "search" in (inp.get_attribute("class") or "").lower():
+                        if "search jobs" in placeholder or "enter keyword" in placeholder or "suggestor-input" in cls_str:
                             continue
                         tag = inp.evaluate("el => el.tagName.toLowerCase()")
+                        is_ce = (inp.get_attribute("contenteditable") or "").lower() == "true"
                         val = inp.input_value() if tag in ["input", "textarea"] else inp.inner_text()
-                        if (val or "").strip():
+                        if (val or "").strip() and not is_invalid_retry:
                             continue
 
                         parent_lbl = ""
                         try:
-                            parent_lbl = inp.evaluate("el => (el.closest('div, label')?.innerText || '')")
+                            parent_lbl = inp.evaluate("el => (el.closest('.chatbot_DrawerContentWrapper, div, label')?.innerText || '').slice(0, 120)")
                         except Exception:
                             pass
-                        full_q = f"{drawer_q} {placeholder} {parent_lbl}"
+                        hint = f"{placeholder} {data_ph}".strip()
+                        full_q = f"{drawer_q} {hint} {parent_lbl}"
                         is_num = (inp.get_attribute("type") or "").lower() == "number"
                         ans = QuestionAnswerer.answer_text_or_textarea(
                             full_q, user_data, job_context=job_context,
-                            is_num=is_num, is_textarea=(tag == "textarea"), platform="Naukri"
+                            is_num=is_num, is_textarea=(tag == "textarea" or is_ce), platform="Naukri"
                         )
+
+                        # Smart format variation if Naukri chatbot previously marked answer invalid
+                        if is_invalid_retry and last_answers:
+                            prev = last_answers[-1]
+                            if any(w in full_q.lower() for w in ["salary", "ctc", "lakh", "lpa"]):
+                                if prev == "0":
+                                    ans = "0 lakhs" if "lakh" in hint else "0.0"
+                                elif prev in ("0 lakhs", "0.0"):
+                                    ans = "NA"
+                            elif "for example:" in hint and prev == ans:
+                                # Match example hint format (e.g. "For example: 7 lakhs" -> "0 lakhs")
+                                if "lakh" in hint:
+                                    ans = "0 lakhs"
+                                elif "year" in hint:
+                                    ans = "1 year"
+                                elif "day" in hint:
+                                    ans = "15 days"
+
+                        last_answers.append(ans)
+                        inp.click(force=True)
+                        inp.fill("")
                         inp.fill(ans)
-                        print(f"  💬 [Naukri] Q: '{full_q[:45]}' -> A: '{ans[:50]}'")
+                        if is_ce:
+                            inp.evaluate("el => el.dispatchEvent(new Event('input', {bubbles: true}))")
+                        print(f"  💬 [Naukri] Q: '{QuestionAnswerer.clean_question_text(drawer_q or hint)[:48]}' -> A: '{ans[:50]}'")
                         made_progress = True
                     except Exception:
                         pass
@@ -426,6 +531,24 @@ class NaukriApplier:
                         except Exception:
                             target.click(force=True)
                         made_progress = True
+                else:
+                    # 4b. Clickable pill/chip options inside Naukri chatbot drawer (when no <input type='radio'> exists)
+                    chips = [
+                        c for c in page.query_selector_all(
+                            ".chatbot_Drawer .ssrc__radio-btn-container, "
+                            ".chatbot_Drawer div[class*='option'], "
+                            ".chatbot_Drawer span[class*='chip'], "
+                            "div[class*='chatbot'] button:not(.sendMsg)"
+                        )
+                        if c.is_visible()
+                    ]
+                    if chips:
+                        chip_texts = [(c.inner_text() or "").strip() for c in chips if (c.inner_text() or "").strip()]
+                        if chip_texts:
+                            idx = QuestionAnswerer.choose_best_option(drawer_q, chip_texts, job_context=job_context, platform="Naukri")
+                            chips[idx].click(force=True)
+                            page.wait_for_timeout(1200)
+                            made_progress = True
 
                 # 5. Click Save / Submit in chatbot drawer
                 for sel in [

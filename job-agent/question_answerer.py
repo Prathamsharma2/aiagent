@@ -113,10 +113,21 @@ class QuestionAnswerer:
         return None
 
     @classmethod
+    def _has_any_word(cls, text: str, words: list) -> bool:
+        """Checks for whole-word / whole-phrase matches so substrings like 'mumbai' never match 'ai'."""
+        for w in words:
+            if re.search(r'(?<!\w)' + re.escape(w) + r'(?!\w)', text):
+                return True
+        return False
+
+    @classmethod
     def clean_question_text(cls, raw_text: str) -> str:
         """Strip validation error strings and extra whitespace from a form label/container."""
         if not raw_text:
             return ""
+        text = raw_text
+        # Strip Naukri's inline error prefix
+        text = re.sub(r'the input seems invalid\.?', '', text, flags=re.IGNORECASE)
         noise_phrases = [
             "this field is required",
             "please enter a valid answer",
@@ -127,7 +138,7 @@ class QuestionAnswerer:
             "required",
         ]
         lines = []
-        for line in raw_text.splitlines():
+        for line in text.splitlines():
             l_clean = line.strip()
             l_lower = l_clean.lower()
             if not l_clean:
@@ -251,24 +262,28 @@ class QuestionAnswerer:
             matched = cls.extract_matching_skills(q_clean, job_title, job_desc)
             return ", ".join(matched)
 
-        # 8. Numeric / Skill / Experience duration fields
+        # 8. Location / Residence check BEFORE numeric skill duration check
+        if any(w in q for w in ["reside", "where do you live", "where are you located", "where do you stay", "based in", "based out", "living in", "hometown", "home town"]):
+            return user_data.get("address", "Haryana, India")
+
+        # 9. Numeric / Skill / Experience duration fields (word-boundary matched!)
         if any(w in q for w in ["hours per week", "weekly hours", "hours a week"]):
             return "40"
 
-        has_month = any(w in q for w in ["month", "months"])
-        has_exp = any(w in q for w in [
-            "year", "experience", "exp", "scale", "rating", "score", "tenure", "duration",
-            "python", "react", "sql", "aws", "node", "fastapi", "django",
+        has_month = cls._has_any_word(q, ["month", "months"])
+        exp_words = [
+            "year", "years", "experience", "exp", "scale", "rating", "score", "tenure", "duration",
+            "python", "react", "sql", "aws", "node", "node.js", "fastapi", "django",
             "java", "javascript", "typescript", "c++", "c#", "golang",
-            "machine learning", "data", "ml", "ai", "docker", "kubernetes",
+            "machine learning", "data science", "ml", "ai", "docker", "kubernetes",
             "git", "linux", "cloud", "api", "rest", "backend", "frontend",
             "html", "css", "vue", "angular", "spark", "hadoop", "pandas",
             "visualization", "deep learning", "nlp", "framework", "frameworks",
             "algorithm", "algorithms", "tableau", "powerbi", "excel", "nosql",
             "scikit", "numpy", "tensorflow", "pytorch", "keras", "opencv", "llm", "genai",
             "analytics", "statistics", "modeling", "etl", "dashboard", "bi"
-        ])
-        if has_exp:
+        ]
+        if cls._has_any_word(q, exp_words) and not any(w in q for w in ["where", "city", "location", "reside", "live"]):
             if has_month:
                 return user_data.get("experience_months", "6")
             return user_data.get("experience_years", "1")

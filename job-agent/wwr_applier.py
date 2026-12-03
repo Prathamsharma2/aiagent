@@ -158,13 +158,14 @@ class WWRApplier:
                     btn_href = apply_btn.get_attribute("href") or ""
                     
                     if "register" in btn_href or "locked" in (apply_btn.get_attribute("class") or ""):
-                        print("ℹ️ Requires WWR free login. If you are logged in to WWR, click Apply.")
+                        print("ℹ️ WWR requires a free account login in Chrome to unlock 'Apply now'. Skipping WWR for now.")
+                        break
                     else:
-                        print(f"🔗 Direct Application Link found: {btn_href}")
+                        print(f"🔗 Direct WWR Application Link: {btn_href}")
                         self._save_applied_id(job_url)
                         applied_count += 1
                 else:
-                    self._save_applied_id(job_url)
+                    print("ℹ️ No Apply button found on this WWR listing.")
 
             except Exception as e:
                 print(f"⚠️ Error reviewing WWR job: {e}")
