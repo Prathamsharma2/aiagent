@@ -239,8 +239,10 @@ class QuestionAnswerer:
                 return user_data.get("expected_salary_lpa", "12")
             return user_data.get("expected_salary", "1200000")
 
-        # 4. Education Years / Employer Join Year BEFORE Notice Period & Experience!
-        if any(w in q for w in ["graduate", "graduation", "completion year", "end year", "graduating", "to year", "attended to", "passing year", "year did you graduate"]):
+        # 4. Combined multi-part Education summary OR Graduation Years / Employer Join Year!
+        if ("college" in q or "university" in q) and any(k in q for k in ["passing year", "graduation", "cgpa", "gpa"]):
+            return "Chitkara University | B.E. CS (2026) | 8.5 CGPA"
+        if any(w in q for w in ["graduate", "graduated", "graduation", "completion year", "end year", "graduating", "to year", "attended to", "passing year", "year did you graduate", "year did u graduate"]):
             return user_data.get("edu_end_year", "2026")
         if any(w in q for w in ["start year", "from year", "attended from"]):
             return user_data.get("edu_start_year", "2023")

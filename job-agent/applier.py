@@ -865,7 +865,9 @@ class JobApplier:
 
                 if not opened:
                     try:
-                        card_loc = self.page.locator(f"[componentkey*='{jid}'], .jobs-search-results-list text='{title}'").first
+                        card_loc = self.page.locator(f"[componentkey*='{jid}']").first if jid != "unknown" else self.page.locator(".jobs-search-results-list").get_by_text(title).first
+                        if not card_loc.is_visible(timeout=800):
+                            card_loc = self.page.locator(".jobs-search-results-list").get_by_text(title).first
                         card_loc.scroll_into_view_if_needed(timeout=1500)
                         card_loc.click(timeout=2000, force=True)
                         opened = True

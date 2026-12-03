@@ -181,24 +181,40 @@ class LinkedInPremiumTools:
     @staticmethod
     def build_outreach_note(recruiter_name: str, job_title: str, company_name: str, job_desc: str = "") -> str:
         """
-        Builds a concise <= 290 char personalized LinkedIn Premium connection note.
+        Builds a high-impact, domain-tailored <= 295 char LinkedIn Premium connection note
+        highlighting real achievements (Quikry, SkyBrisk, 50% efficiency gain) and 15-day notice.
         """
         clean_title = LinkedInPremiumTools.clean_job_title(job_title)
         first_name = (recruiter_name or "there").split()[0]
         company = company_name.strip() if company_name and company_name.lower() not in ("company", "linkedin") else "your team"
         matched = QuestionAnswerer.extract_matching_skills(clean_title, clean_title, job_desc)
         skills_str = ", ".join(matched[:3])
+        combined = f"{clean_title} {job_desc}".lower()
 
-        note = (
-            f"Hi {first_name}, I just applied for the {clean_title} role at {company}. "
-            f"I have hands-on experience in {skills_str} from Quikry & SkyBrisk (15-day notice). "
-            f"Would love to connect and contribute to your team!"
-        )
+        if any(k in combined for k in ["ai", "ml", "genai", "llm", "computer vision", "nlp", "machine learning"]):
+            note = (
+                f"Hi {first_name}, applied for {clean_title} at {company}! "
+                f"Built production AI & ML pipelines ({skills_str}) at Quikry & SkyBrisk, "
+                f"boosting workflow efficiency by 50%. Available in 15 days—would love to connect & share how I can add value!"
+            )
+        elif any(k in combined for k in ["data", "analyst", "analytics", "bi", "sql"]):
+            note = (
+                f"Hi {first_name}, applied for {clean_title} at {company}! "
+                f"With hands-on {skills_str}, EDA & predictive modeling from SkyBrisk & Quikry (Chitkara B.E. CS '26, 15-day notice), "
+                f"I'd love to connect & drive data impact for your team!"
+            )
+        else:
+            note = (
+                f"Hi {first_name}, applied for {clean_title} at {company}! "
+                f"Built scalable {skills_str} systems & AI automation at Quikry and Launched Global "
+                f"(8.5 GPA, 15-day notice). Would love to connect & contribute to {company}!"
+            )
+
         if len(note) > 295:
             note = (
-                f"Hi {first_name}, I just applied for {clean_title} at {company}. "
-                f"With hands-on {skills_str} experience at Quikry & SkyBrisk (15-day notice), "
-                f"I'd love to connect!"
+                f"Hi {first_name}, applied for {clean_title} at {company}! "
+                f"Built real-world {skills_str} systems at Quikry & SkyBrisk (15-day notice). "
+                f"Excited to connect & add value to your team!"
             )
         return note[:295]
 
