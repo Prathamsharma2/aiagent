@@ -824,7 +824,7 @@ class JobApplier:
                 print(f"🎯 Target of {max_apply_per_page} applications reached on this page.")
                 break
 
-            title = entry.get("title", "Job Role")
+            title = LinkedInPremiumTools.clean_job_title(entry.get("title", "Job Role"))
             jid = entry.get("jid", "unknown")
             link = entry.get("link")
 

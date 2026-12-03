@@ -239,11 +239,25 @@ class QuestionAnswerer:
                 return user_data.get("expected_salary_lpa", "12")
             return user_data.get("expected_salary", "1200000")
 
-        # 4. Notice Period / Availability / Joining Date
-        if any(w in q for w in ["notice", "joining", "how soon can you", "earliest start", "availability to join", "start date"]):
+        # 4. Education Years / Employer Join Year BEFORE Notice Period & Experience!
+        if any(w in q for w in ["graduate", "graduation", "completion year", "end year", "graduating", "to year", "attended to", "passing year", "year did you graduate"]):
+            return user_data.get("edu_end_year", "2026")
+        if any(w in q for w in ["start year", "from year", "attended from"]):
+            return user_data.get("edu_start_year", "2023")
+        if any(w in q for w in ["when did you join", "join your current employer", "joining date with current"]):
+            return "2025" if is_num else "April 2025"
+
+        # 5. Notice Period / Availability (NEVER match 'interested in joining'!)
+        if not any(w in q for w in ["why are you", "why do you", "interested in joining", "joining us", "joining our"]) and any(
+            w in q for w in ["notice", "how soon can you", "earliest start", "availability to join", "availability to start", "when can you join", "start date", "earliest joining"]
+        ):
             if is_num or "days" in q:
                 return user_data.get("notice_period", "15")
             return f"{user_data.get('notice_period', '15')} days" if is_textarea else user_data.get("notice_period", "15")
+
+        # 5b. Photo / Profile Picture text field
+        if cls._has_any_word(q, ["photo", "picture", "headshot", "avatar"]):
+            return user_data.get("linkedin_url", "https://www.linkedin.com/in/prathamsharma2")
 
         # 5. Negative/Conditional questions that should clearly be "No"
         if any(w in q for w in [
@@ -346,7 +360,7 @@ class QuestionAnswerer:
         if any(w in q for w in ["designation", "job title", "current title", "recent title", "role title"]):
             return user_data.get("current_title", "Software Engineer")
         if "headline" in q:
-            if any(k in job_title.lower() for k in ["data", "analyst", "scientist", "ml", "ai"]):
+            if any(k in job_title.lower() for k in ["data", "analyst", "scientist", "ml", "ai", "quant", "research", "analytics"]):
                 return "Computer Science Engineer | Data Science, Python, SQL, Machine Learning & GenAI"
             return "Computer Science Engineer | Full-Stack Developer (Python, React, FastAPI, Node.js)"
         if any(w in q for w in ["certification", "certifications", "certificate"]):

@@ -172,23 +172,31 @@ class LinkedInPremiumTools:
         return result
 
     @staticmethod
+    def clean_job_title(job_title: str) -> str:
+        t = (job_title or "this role").strip()
+        t = re.sub(r'^Selected,\s*', '', t, flags=re.IGNORECASE)
+        t = re.sub(r'\(Verified job\)\s*$', '', t, flags=re.IGNORECASE)
+        return t.strip()
+
+    @staticmethod
     def build_outreach_note(recruiter_name: str, job_title: str, company_name: str, job_desc: str = "") -> str:
         """
         Builds a concise <= 290 char personalized LinkedIn Premium connection note.
         """
+        clean_title = LinkedInPremiumTools.clean_job_title(job_title)
         first_name = (recruiter_name or "there").split()[0]
         company = company_name.strip() if company_name and company_name.lower() not in ("company", "linkedin") else "your team"
-        matched = QuestionAnswerer.extract_matching_skills(job_title, job_title, job_desc)
+        matched = QuestionAnswerer.extract_matching_skills(clean_title, clean_title, job_desc)
         skills_str = ", ".join(matched[:3])
 
         note = (
-            f"Hi {first_name}, I just applied for the {job_title} role at {company}. "
+            f"Hi {first_name}, I just applied for the {clean_title} role at {company}. "
             f"I have hands-on experience in {skills_str} from Quikry & SkyBrisk (15-day notice). "
             f"Would love to connect and contribute to your team!"
         )
         if len(note) > 295:
             note = (
-                f"Hi {first_name}, I just applied for {job_title} at {company}. "
+                f"Hi {first_name}, I just applied for {clean_title} at {company}. "
                 f"With hands-on {skills_str} experience at Quikry & SkyBrisk (15-day notice), "
                 f"I'd love to connect!"
             )
@@ -237,53 +245,78 @@ class LinkedInPremiumTools:
             rec_page.goto(profile_url, timeout=20000, wait_until="domcontentloaded")
             rec_page.wait_for_timeout(2500)
 
+            top_sec = rec_page.locator("main section").first
+
+            # Skip if already Pending or Connected
+            if top_sec.locator("button:has-text('Pending')").first.is_visible(timeout=300):
+                print(f"  ℹ️ [Premium] Connection already pending with {rec_name}.")
+                self._save_sent_url(clean_key)
+                return False
+
             connect_btn = None
             for sel in [
-                "main button[aria-label*='Invite'][aria-label*='connect' i]",
-                "main button:has-text('Connect')",
-                "button[aria-label*='to connect']"
+                "button[aria-label*='Invite'][aria-label*='connect' i]",
+                "button:has-text('Connect')",
             ]:
-                loc = rec_page.locator(sel).first
+                loc = top_sec.locator(sel).first
                 if loc.is_visible(timeout=500):
                     connect_btn = loc
                     break
 
-            # Fallback: open 'More' actions menu on profile
+            # Fallback: open 'More' actions menu inside top profile card
             if not connect_btn:
-                more_btn = rec_page.locator("main button:has-text('More'), main button[aria-label='More actions']").first
+                more_btn = top_sec.locator("button[aria-label='More'], button[aria-label='More actions'], button:has-text('More')").first
                 if more_btn.is_visible(timeout=600):
                     more_btn.click(force=True)
-                    rec_page.wait_for_timeout(800)
-                    menu_connect = rec_page.locator("div[role='button']:has-text('Connect'), span:has-text('Connect')").first
-                    if menu_connect.is_visible(timeout=600):
-                        connect_btn = menu_connect
+                    rec_page.wait_for_timeout(900)
+                    for m_sel in [
+                        "div[role='menu'] [role='menuitem']:has-text('Connect')",
+                        ".artdeco-dropdown__content [role='button']:has-text('Connect')",
+                        "div[role='menu'] p:has-text('Connect')",
+                        ".artdeco-dropdown__content span:has-text('Connect')",
+                    ]:
+                        menu_connect = rec_page.locator(m_sel).first
+                        if menu_connect.is_visible(timeout=500):
+                            connect_btn = menu_connect
+                            break
 
             if not connect_btn:
-                print(f"  ℹ️ [Premium] Saved {rec_name} lead (Connect not directly available).")
+                print(f"  ℹ️ [Premium] Saved {rec_name} lead (Connect button not found on top profile).")
                 return False
 
             connect_btn.click(force=True)
-            rec_page.wait_for_timeout(1200)
+            rec_page.wait_for_timeout(1500)
 
-            add_note_btn = rec_page.locator("button:has-text('Add a note'), button[aria-label*='Add a note']").first
-            if add_note_btn.is_visible(timeout=1200):
+            add_note_btn = rec_page.locator("div[role='dialog'] button:has-text('Add a note'), button[aria-label*='Add a note']").first
+            if add_note_btn.is_visible(timeout=1500):
                 add_note_btn.click(force=True)
                 rec_page.wait_for_timeout(600)
-                note_box = rec_page.locator("textarea[name='message'], textarea#custom-message, div[role='dialog'] textarea").first
-                if note_box.is_visible(timeout=1000):
-                    note_box.fill(note)
-                    rec_page.wait_for_timeout(400)
-                    send_btn = rec_page.locator("div[role='dialog'] button:has-text('Send'), button[aria-label*='Send invitation']").first
-                    if send_btn.is_visible(timeout=800) and send_btn.is_enabled():
-                        send_btn.click(force=True)
-                        rec_page.wait_for_timeout(1000)
-                        self._save_sent_url(clean_key)
-                        self.session_outreach_count += 1
-                        print(f"  🌟 [PREMIUM OUTREACH] Sent personalized connection note to {rec_name} ({company_name})! [{self.session_outreach_count}/{self.max_outreach_per_session}]")
-                        return True
 
-            # Close dialog without spamming blank request if 'Add a note' was unavailable
-            print(f"  ℹ️ [Premium] Saved {rec_name} lead ('Add a note' dialog not available).")
+            note_box = rec_page.locator("div[role='dialog'] textarea, textarea[name='message'], textarea#custom-message").first
+            if note_box.is_visible(timeout=1000):
+                note_box.fill(note)
+                rec_page.wait_for_timeout(400)
+                send_btn = rec_page.locator("div[role='dialog'] button:has-text('Send'), button[aria-label*='Send invitation']").first
+                if send_btn.is_visible(timeout=800) and send_btn.is_enabled():
+                    send_btn.click(force=True)
+                    rec_page.wait_for_timeout(1000)
+                    self._save_sent_url(clean_key)
+                    self.session_outreach_count += 1
+                    print(f"  🌟 [PREMIUM OUTREACH] Sent personalized connection note to {rec_name} ({company_name})! [{self.session_outreach_count}/{self.max_outreach_per_session}]")
+                    return True
+
+            # Fallback: if dialog only allows "Send without a note", skip or send cleanly
+            send_plain = rec_page.locator("div[role='dialog'] button:has-text('Send without a note')").first
+            if send_plain.is_visible(timeout=500):
+                send_plain.click(force=True)
+                rec_page.wait_for_timeout(800)
+                self._save_sent_url(clean_key)
+                self.session_outreach_count += 1
+                print(f"  🤝 [PREMIUM OUTREACH] Sent connection invite to {rec_name} ({company_name})! [{self.session_outreach_count}/{self.max_outreach_per_session}]")
+                return True
+
+            # Close dialog cleanly
+            print(f"  ℹ️ [Premium] Saved {rec_name} lead (invite modal did not open).")
             rec_page.keyboard.press("Escape")
         except Exception as e:
             print(f"  ℹ️ [Premium] Recruiter outreach skipped ({e}); lead saved.")
