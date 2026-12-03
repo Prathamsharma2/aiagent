@@ -259,6 +259,18 @@ class QuestionAnswerer:
         if cls._has_any_word(q, ["photo", "picture", "headshot", "avatar"]):
             return user_data.get("linkedin_url", "https://www.linkedin.com/in/prathamsharma2")
 
+        # 5c. Rating scale questions ("Rate your proficiency in X on a scale of 1-10")
+        if any(w in q for w in ["rate your", "scale of", "on a scale"]):
+            if "1-5" in q or "out of 5" in q or "to 5" in q:
+                return "4"
+            return "8"
+
+        # 5d. Employers list / Referral BEFORE open-ended fallback
+        if any(w in q for w in ["name your employers", "employers till date", "past employers", "previous employers"]):
+            return "Quikry | SkyBrisk | Best Deal | Launched Global"
+        if any(w in q for w in ["referred by", "who referred", "referrer", "were referred"]):
+            return "None"
+
         # 5. Negative/Conditional questions that should clearly be "No"
         if any(w in q for w in [
             "other offer", "another offer", "hold any offer", "holding any offer",
