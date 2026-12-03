@@ -1382,65 +1382,147 @@ class JobApplier:
                     pass
 
             # --- 10. Resume Selection or File Upload ---
-            target_resume_name = os.path.basename(resume_path).lower() if resume_path else ""
-            is_webd = "web" in target_resume_name
-            is_ds = not is_webd
-
-            resume_selected = False
-            resume_cards = page.query_selector_all("div.jobs-document-upload__title, [data-test-document-card]")
-            if resume_cards:
-                # 1. Look for the card specifically matching the target resume
-                for card in resume_cards:
-                    try:
-                        card_text = card.inner_text().lower()
-                        title_attr = (card.get_attribute("title") or "").lower()
-                        full_info = f"{card_text} {title_attr}"
-
-                        match_target = False
-                        if is_webd and "web" in full_info:
-                            match_target = True
-                        elif is_ds and any(k in full_info for k in ["data", "pratham", "final", "dated"]):
-                            match_target = True
-
-                        if match_target:
-                            radio = card.query_selector("input[type='radio']")
-                            if radio:
-                                try:
-                                    radio.check(force=True)
-                                except:
-                                    try:
-                                        card.click(force=True)
-                                    except:
-                                        pass
-                                resume_selected = True
-                                break
-                    except:
-                        pass
-
-                # 2. Fallback: select first resume if no specific card matched
-                if not resume_selected:
-                    for card in resume_cards:
-                        try:
-                            radio = card.query_selector("input[type='radio']")
-                            if radio and not radio.is_checked():
-                                radio.check()
-                                resume_selected = True
-                                break
-                        except:
-                            pass
-
-            # If file input is present and needs file upload
-            file_inputs = page.query_selector_all("input[type='file']")
-            for file_input in file_inputs:
-                try:
-                    if resume_path and os.path.exists(resume_path):
-                        file_input.set_input_files(resume_path)
-                        time.sleep(1)
-                except:
-                    pass
+            self._select_or_upload_resume(page, modal, resume_path)
 
         except Exception as e:
             print(f"  ⚠️ Field fill error: {e}")
+
+    def _select_or_upload_resume(self, page, modal, resume_path):
+        """
+        Ensures the exact target resume (e.g. Pratham_Sharma_Resume_Final_Dated.pdf) is
+        selected from LinkedIn's resume cards OR uploaded fresh if not present.
+        """
+        if not resume_path or not os.path.exists(resume_path):
+            return
+
+        target_name = os.path.basename(resume_path).lower()
+        is_webd = "web" in target_name
+        is_ds = not is_webd
+
+        # Check if modal currently shows a Resume upload/selection section
+        try:
+            modal_txt = (modal.inner_text() or "").lower()
+        except Exception:
+            modal_txt = ""
+        file_inputs = modal.query_selector_all("input[type='file']")
+        if "resume" not in modal_txt and ".pdf" not in modal_txt and not file_inputs:
+            return
+
+        def _find_resume_cards():
+            cards = modal.query_selector_all(
+                ".jobs-document-upload-redesign-card__container, "
+                "[data-test-document-card], "
+                "div.jobs-document-upload__document-card, "
+                "div[class*='document-upload-redesign-card']"
+            )
+            if cards:
+                return cards
+            # Generic fallback: walk up from any visible .jobs-document-upload__title or '.pdf' text
+            titles = modal.query_selector_all("div.jobs-document-upload__title, span[class*='document'], div[class*='document'] span")
+            found = []
+            seen_txt = set()
+            for t_el in titles:
+                try:
+                    txt = (t_el.inner_text() or "").strip()
+                    if ".pdf" not in txt.lower() and ".doc" not in txt.lower():
+                        continue
+                    parent_handle = t_el.evaluate_handle(
+                        "el => el.closest('div[class*=\"card\"], div[class*=\"upload\"], li, .fb-dash-form-element') || el.parentElement"
+                    )
+                    p_el = parent_handle.as_element() if parent_handle else None
+                    if p_el:
+                        p_txt = (p_el.inner_text() or "").strip()[:100]
+                        if p_txt not in seen_txt:
+                            seen_txt.add(p_txt)
+                            found.append(p_el)
+                except Exception:
+                    pass
+            return found
+
+        def _card_matches(info_low: str) -> bool:
+            if target_name in info_low:
+                return True
+            if is_webd:
+                return "web" in info_low
+            # DS mode: must NOT match WebDresume!
+            if "web" in info_low:
+                return False
+            return any(k in info_low for k in ["pratham_sharma_resume_final", "final_dated", "datascience", "data_science", "pratham"])
+
+        def _select_card(card_el) -> bool:
+            try:
+                # 1. If card already has "Selected" badge or checked radio, return True
+                card_txt_low = (card_el.inner_text() or "").lower()
+                radio = card_el.query_selector("input[type='radio']")
+                if radio and radio.is_checked():
+                    return True
+                # 2. Click Choose / Select button if LinkedIn uses button cards (2025/2026 UI)
+                choose_btn = card_el.query_selector("button[aria-label*='Choose'], button[aria-label*='Select'], button:has-text('Choose'), button:has-text('Select')")
+                if choose_btn and choose_btn.is_visible():
+                    choose_btn.scroll_into_view_if_needed(timeout=1000)
+                    choose_btn.click(force=True)
+                    time.sleep(0.4)
+                    return True
+                # 3. Click radio via label helper
+                if radio:
+                    if self._select_choice_input(page, radio):
+                        return True
+                # 4. Click card / label directly
+                lbl = card_el.query_selector("label")
+                if lbl:
+                    lbl.click(force=True)
+                else:
+                    card_el.click(force=True)
+                time.sleep(0.4)
+                return True
+            except Exception:
+                return False
+
+        # Expand collapsed resume list if "Show X more resumes" button is present
+        try:
+            show_more_btn = modal.query_selector("button:has-text('more resume'), button:has-text('Show more')")
+            if show_more_btn and show_more_btn.is_visible():
+                show_more_btn.click(force=True)
+                time.sleep(0.5)
+        except Exception:
+            pass
+
+        cards = _find_resume_cards()
+        for card in cards:
+            try:
+                info_low = f"{card.inner_text() or ''} {card.get_attribute('title') or ''} {card.get_attribute('aria-label') or ''}".lower()
+                if _card_matches(info_low):
+                    if _select_card(card):
+                        first_line = (card.inner_text() or "").strip().splitlines()[0][:55]
+                        print(f"  📄 Selected target resume card: '{first_line}'")
+                        return
+            except Exception:
+                pass
+
+        # Target resume NOT found among saved cards -> Upload the exact file!
+        if file_inputs:
+            for fi in file_inputs:
+                try:
+                    fi.set_input_files(resume_path)
+                    print(f"  📤 Uploaded target resume file: {os.path.basename(resume_path)}")
+                    time.sleep(2.5)
+                    # Verify/select uploaded card
+                    cards_after = _find_resume_cards()
+                    for card in cards_after:
+                        info_low = (card.inner_text() or "").lower()
+                        if _card_matches(info_low):
+                            _select_card(card)
+                            print(f"  📄 Confirmed uploaded resume selected: {os.path.basename(resume_path)}")
+                            break
+                    return
+                except Exception as e:
+                    print(f"  ⚠️ Resume upload attempt error: {e}")
+
+        # Only fall back to an existing card if NOT locked to DS track
+        if not self.lock_resume and cards:
+            for card in cards:
+                if _select_card(card):
+                    return
 
     def stop_session(self):
         if not self.owns_session:
