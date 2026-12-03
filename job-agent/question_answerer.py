@@ -247,7 +247,13 @@ class QuestionAnswerer:
         if any(w in q for w in ["start year", "from year", "attended from"]):
             return user_data.get("edu_start_year", "2023")
         if any(w in q for w in ["when did you join", "join your current employer", "joining date with current"]):
-            return "2025" if is_num else "April 2025"
+            if is_num:
+                return "2025"
+            if any(fmt in q for fmt in ["year/month", "yyyy/mm", "yyyy-mm"]):
+                return "2025/04"
+            if any(fmt in q for fmt in ["month/year", "mm/yyyy", "mm-yyyy"]):
+                return "04/2025"
+            return "April 2025"
 
         # 5. Notice Period / Availability (NEVER match 'interested in joining'!)
         if not any(w in q for w in ["why are you", "why do you", "interested in joining", "joining us", "joining our"]) and any(
@@ -299,6 +305,20 @@ class QuestionAnswerer:
             return "40"
 
         has_month = cls._has_any_word(q, ["month", "months"])
+        has_year = cls._has_any_word(q, ["year", "years"])
+        # Ambiguous combined field like "Total Work Experience: Years / Months" -> explicit string
+        if has_year and has_month and not is_num and any(w in q for w in ["total work experience", "total experience", "work experience"]):
+            return "0 Years 6 Months"
+
+        # Unfamiliar niche domain -> answer 0 honestly
+        unfamiliar_domains = [
+            "electronic trading", "algorithmic trading", "high frequency trading", "hft",
+            "sap", "salesforce", "cobol", "mainframe", "abap", "peoplesoft",
+            "ruby on rails", "php", "laravel", "ios", "swift", "kotlin", "flutter"
+        ]
+        if any(u in q for u in unfamiliar_domains):
+            return "0"
+
         exp_words = [
             "year", "years", "experience", "exp", "scale", "rating", "score", "tenure", "duration",
             "python", "react", "sql", "aws", "node", "node.js", "fastapi", "django",
@@ -585,12 +605,27 @@ class QuestionAnswerer:
                         if kw in o and not _is_placeholder(o):
                             return i
 
-        # 8. Experience range (0-1 years, < 1 year, 6 months, 1-2 years)
+        # 7b. Rating scale options (1-10 or 1-5)
+        if any(w in q for w in ["rate your", "scale of", "on a scale", "proficiency"]) and any(o in ("8", "9", "10", "4", "5") for o in opts_lower):
+            pref_list = ["4", "5", "3"] if ("5" in opts_lower and "10" not in opts_lower) else ["8", "7", "9", "6"]
+            for p in pref_list:
+                for i, o in enumerate(opts_lower):
+                    if o == p or o.startswith(f"{p} "):
+                        return i
+
+        # 8. Experience range (0-1 years, < 1 year, 6 months, 1 year)
         if any(w in q for w in ["experience", "years", "tenure", "total exp"]) or any("year" in o or "month" in o for o in opts_lower):
+            if any(u in q for u in ["electronic trading", "algorithmic trading", "sap", "salesforce", "cobol", "mainframe"]):
+                for i, o in enumerate(opts_lower):
+                    if o == "0" or o.startswith("0 ") or "no " in o or o == "none":
+                        return i
             for kw in ["0-1", "0 - 1", "0 to 1", "6 month", "less than 1", "< 1", "<1", "fresher", "entry", "1 year", "0-2", "1-2"]:
                 for i, o in enumerate(opts_lower):
                     if kw in o and not _is_placeholder(o):
                         return i
+            for i, o in enumerate(opts_lower):
+                if o == "1" or o.startswith("1 "):
+                    return i
 
         # 9. Degree / Education
         if any(w in q for w in ["degree", "education", "qualification", "highest"]):
@@ -620,6 +655,11 @@ class QuestionAnswerer:
                         return i
 
         # 13. Willingness / Relocation / Work from City / Hybrid / Onsite / Authorization / General Yes-No
+        # If asking about work with secondary languages (C++/Java), prefer 'Yes, occasionally' over 'Yes, extensively'
+        if any(w in q for w in ["do you work with c++", "c++ in your current", "do you work with java"]):
+            for i, o in enumerate(opts_lower):
+                if "occasionally" in o or "sometimes" in o or o == "yes":
+                    return i
         for i, o in enumerate(opts_lower):
             if _is_placeholder(o):
                 continue
