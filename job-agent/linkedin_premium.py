@@ -283,6 +283,7 @@ class LinkedInPremiumTools:
                         return True
 
             # Close dialog without spamming blank request if 'Add a note' was unavailable
+            print(f"  ℹ️ [Premium] Saved {rec_name} lead ('Add a note' dialog not available).")
             rec_page.keyboard.press("Escape")
         except Exception as e:
             print(f"  ℹ️ [Premium] Recruiter outreach skipped ({e}); lead saved.")

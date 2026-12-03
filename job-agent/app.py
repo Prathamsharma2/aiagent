@@ -23,7 +23,7 @@ def get_user_data(cover_letter="", resume_path=""):
         "email": "kkrpratham33@gmail.com",
         "phone": "7988105180",
         "country": "India",
-        "city": "Haryana",
+        "city": "kurukshetra",
         "state": "Haryana",
         "postal_code": "136118",
         "address": "Haryana, India",
@@ -98,10 +98,16 @@ def run_agent():
     print("🛡️ FreeGuard Active: Automatically skips any paid job or service")
     print("=" * 60)
 
-    # 1. Determine platform choice
+    # 1. Determine platform & track choice
     platform = "all"
+    track = "all"  # 'ds', 'webd', or 'all'
     if len(sys.argv) > 1:
-        platform = sys.argv[1].lower().replace("--", "").replace("platform=", "")
+        for arg in sys.argv[1:]:
+            a = arg.lower().replace("--", "").replace("platform=", "").replace("track=", "")
+            if a in ("linkedin", "naukri", "wwr", "all", "both"):
+                platform = a
+            elif a in ("ds", "datascience", "data", "webd", "web"):
+                track = "ds" if a in ("ds", "datascience", "data") else "webd"
     else:
         print("\nChoose platform to hunt on:")
         print("  1) LinkedIn (Easy Apply)")
@@ -121,7 +127,7 @@ def run_agent():
         except (KeyboardInterrupt, EOFError):
             platform = "all"
 
-    print(f"\n🚀 Selected Platform Mode: {platform.upper()}")
+    print(f"\n🚀 Selected Platform Mode: {platform.upper()} | Track: {track.upper()}")
 
     # 2. Locate Resume
     script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -129,11 +135,17 @@ def run_agent():
     ds_resume = os.path.join(script_dir, "resume/Pratham_Sharma_Resume_Final_Dated.pdf")
     if not os.path.exists(ds_resume):
         ds_resume = os.path.join(script_dir, "resume/Datascienceresume.pdf")
-    default_resume = ds_resume if os.path.exists(ds_resume) else webd_resume
+
+    if track == "webd" and os.path.exists(webd_resume):
+        default_resume = webd_resume
+    else:
+        default_resume = ds_resume if os.path.exists(ds_resume) else webd_resume
 
     if not os.path.exists(default_resume):
         print(f"❌ No resume found in {os.path.join(script_dir, 'resume')}.")
         return
+
+    print(f"📄 Active Resume: {os.path.basename(default_resume)}")
 
     # 3. Analyze Resume
     analyzer = ResumeAnalyzer(default_resume)
@@ -144,9 +156,14 @@ def run_agent():
     cl_gen = CoverLetterGenerator("Pratham Sharma", analysis['top_skills'])
     searcher = JobSearcher()
 
-    all_target_roles = list(dict.fromkeys(
-        analysis.get('roles', []) + searcher.DATA_SCIENCE_ROLES + searcher.WEB_DEV_ROLES
-    ))
+    if track == "ds":
+        all_target_roles = list(searcher.DATA_SCIENCE_ROLES)
+    elif track == "webd":
+        all_target_roles = list(searcher.WEB_DEV_ROLES)
+    else:
+        all_target_roles = list(dict.fromkeys(
+            analysis.get('roles', []) + searcher.DATA_SCIENCE_ROLES + searcher.WEB_DEV_ROLES
+        ))
     print(f"🎯 Target Roles ({len(all_target_roles)} total): {', '.join(all_target_roles[:6])}...")
 
     total_applied = 0
@@ -168,7 +185,7 @@ def run_agent():
             li_page = ctx.pages[0] if ctx.pages else ctx.new_page()
             naukri_page = ctx.new_page()
 
-            applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen)
+            applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=(track != "all"))
             applier.attach_shared_session(ctx, li_page)
 
             naukri = NaukriApplier(headless=False)
@@ -231,8 +248,8 @@ def run_agent():
         print("\n" + "=" * 50)
         print("💼 STARTING LINKEDIN EASY APPLY HUNT")
         print("=" * 50)
-        applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen)
-        linkedin_jobs = searcher.search_jobs_for_roles(all_target_roles[:5], location="India", count_per_role=25, platform="linkedin")
+        applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=(track != "all"))
+        linkedin_jobs = searcher.search_jobs_for_roles(all_target_roles[:6], location="India", count_per_role=25, platform="linkedin")
         try:
             for job in linkedin_jobs:
                 if total_applied >= 20:

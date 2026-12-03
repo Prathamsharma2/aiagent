@@ -11,14 +11,15 @@ from question_answerer import QuestionAnswerer
 from linkedin_premium import LinkedInPremiumTools
 
 class JobApplier:
-    def __init__(self, use_tor=False, cover_letter_gen=None, resume_router=None):
+    def __init__(self, use_tor=False, cover_letter_gen=None, resume_router=None, lock_resume=False):
         self.use_tor = use_tor
         self.playwright = None
         self.browser_context = None
         self.page = None
         self.owns_session = True
+        self.lock_resume = lock_resume
         self.cl_gen = cover_letter_gen or CoverLetterGenerator()
-        self.resume_router = resume_router or ResumeRouter()
+        self.resume_router = None if lock_resume else (resume_router or ResumeRouter())
 
         script_dir = os.path.dirname(os.path.abspath(__file__))
         self.data_dir = os.path.join(script_dir, "data")
@@ -816,6 +817,9 @@ class JobApplier:
         applied_count = 0
 
         for idx, entry in enumerate(job_entries):
+            if self.page.is_closed():
+                print("ℹ️ Browser tab was closed. Stopping current search page.")
+                break
             if applied_count >= max_apply_per_page:
                 print(f"🎯 Target of {max_apply_per_page} applications reached on this page.")
                 break
@@ -980,13 +984,15 @@ class JobApplier:
                     rec_names = ", ".join(r.get("name", "") for r in premium_insights["recruiters"])
                     print(f"  🤝 [PREMIUM] Hiring team found: {rec_names}")
 
-                # Dynamically choose the best resume (Web Development vs Data Science)
+                # Dynamically choose the best resume unless locked to a specific user-requested resume
                 active_resume_path = resume_path
-                if self.resume_router:
+                if self.resume_router and not self.lock_resume:
                     chosen_path, resume_type = self.resume_router.get_resume_for_job(title, job_desc)
                     if chosen_path:
                         active_resume_path = chosen_path
                     print(f"  📄 Target Resume: {resume_type}")
+                else:
+                    print(f"  📄 Target Resume (Locked): {os.path.basename(active_resume_path or '')}")
 
                 # Dynamically generate tailored cover letter for this specific job
                 job_user_data = dict(user_data) if user_data else {}
