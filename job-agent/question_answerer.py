@@ -182,7 +182,11 @@ class QuestionAnswerer:
             return True
 
         if is_textarea and len(q_lower) > 55 and not any(
-            k in q_lower for k in ["how many years", "how many months", "comfortable to work", "willing to relocate", "yes or no"]
+            k in q_lower for k in [
+                "how many years", "how many months", "comfortable to work", "comfortable relocating",
+                "willing to relocate", "open for a full time", "open for full time", "yes or no",
+                "do you have exp", "do you have experience"
+            ]
         ):
             return True
 
@@ -303,7 +307,12 @@ class QuestionAnswerer:
         if cls.is_open_ended_question(q, is_textarea=is_textarea):
             return cls._generate_meaningful_answer(q_clean, job_title, company_name, job_desc, user_data)
 
-        # 7. Top Skills / Key Skills / Tech Stack listing questions (check BEFORE numeric duration rules!)
+        if any(w in q for w in [
+            "do you have exp", "do you have experience", "experience in ", "experience with "
+        ]) and not has_year and not has_month and not any(w in q for w in ["how many", "how long", "describe", "explain", "elaborate"]):
+            if any(k in q for k in ["langchain", "langgraph", "rag", "llm", "genai", "agent", "ai", "ml", "python"]):
+                return "Yes — built LangChain, Pinecone, FastAPI RAG/automation pipelines (Nexora) and fine-tuned GenAI/LLM healthcare models at HastyGo."
+            return "Yes — hands-on practical experience from Software Engineering at HastyGo and Data Science work at SkyBrisk."
         has_duration_cue = cls._has_any_word(q, ["year", "years", "month", "months", "how long", "how many"])
         if not has_duration_cue and any(w in q for w in [
             "key skills", "top skills", "technical skills", "tech stack", "skills do you have", "primary skills",
@@ -389,7 +398,9 @@ class QuestionAnswerer:
             return "IST (Asia/Kolkata, UTC+05:30)"
         if any(w in q for w in ["country code", "dial code", "phone code"]):
             return "+91"
-        if any(w in q for w in ["comfortable", "willing", "relocate", "commute", "hybrid", "onsite", "on-site", "shift", "travel", "authorized", "eligible"]):
+        if any(w in q for w in ["comfortable", "willing", "relocate", "relocating", "commute", "hybrid", "onsite", "on-site", "shift", "travel", "authorized", "eligible", "open for a full", "open for full"]):
+            if is_textarea:
+                return "Yes — available on a 15-day notice period and open to full-time onsite/hybrid work and relocation."
             return "Yes"
         if any(w in q for w in ["country", "nation"]):
             return user_data.get("country", "India")

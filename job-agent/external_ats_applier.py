@@ -114,7 +114,7 @@ class ExternalATSApplier:
 
     @staticmethod
     def _get_label_for_element(page, el) -> str:
-        """Extracts real question/label text for any form element by inspecting ancestors & siblings."""
+        """Extracts accurate field label without leaking sibling grid fields' labels."""
         try:
             txt = el.evaluate("""el => {
                 const noise = new Set(['write your answer', 'type here', 'enter your answer', 'select', 'choose', 'required', '*']);
@@ -124,20 +124,25 @@ class ExternalATSApplier:
                     return low.length >= 2 && !noise.has(low) && !low.startsWith('write your answer');
                 };
                 const parts = [];
+
+                // 1. Direct element ownership first (id/for, wrapping label, name, id, aria-label)
                 if (el.id) {
                     const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
                     if (lbl && isUseful(lbl.innerText)) parts.push(clean(lbl.innerText));
                 }
                 const wrapLabel = el.closest('label');
                 if (wrapLabel && isUseful(wrapLabel.innerText)) parts.push(clean(wrapLabel.innerText));
+                if (el.getAttribute('aria-label') && isUseful(el.getAttribute('aria-label'))) parts.push(clean(el.getAttribute('aria-label')));
+                if (el.getAttribute('placeholder') && isUseful(el.getAttribute('placeholder'))) parts.push(clean(el.getAttribute('placeholder')));
 
-                // Walk up to 5 ancestor containers to find question text above <textarea> / custom widgets
+                // 2. Walk up ONLY through single-field containers (stop as soon as container holds >1 form inputs!)
                 let cur = el.parentElement;
                 for (let depth = 0; depth < 5 && cur; depth++) {
-                    if (cur.previousElementSibling) {
-                        const prevTxt = clean(cur.previousElementSibling.innerText).split('\\n')[0];
-                        if (prevTxt.length >= 4 && isUseful(prevTxt)) parts.push(prevTxt);
-                    }
+                    const visibleControls = Array.from(cur.querySelectorAll('input, textarea, select')).filter(
+                        c => (c.type || '').toLowerCase() !== 'hidden'
+                    );
+                    if (visibleControls.length > 1) break;
+
                     const qs = cur.querySelectorAll('label, legend, h1, h2, h3, h4, p, [class*="label"], [class*="title"], [class*="question"], [class*="prompt"]');
                     for (const q of qs) {
                         if (q.contains(el)) continue;
@@ -147,11 +152,18 @@ class ExternalATSApplier:
                             break;
                         }
                     }
+                    // Only inspect previousElementSibling if it has NO form inputs of its own (pure heading/question block)
+                    if (!parts.some(p => p.length >= 10) && cur.previousElementSibling) {
+                        const prevHasInputs = cur.previousElementSibling.querySelector && cur.previousElementSibling.querySelector('input:not([type="hidden"]), textarea, select');
+                        if (!prevHasInputs) {
+                            const prevTxt = clean(cur.previousElementSibling.innerText).split('\\n')[0];
+                            if (prevTxt.length >= 4 && isUseful(prevTxt)) parts.push(prevTxt);
+                        }
+                    }
                     if (parts.some(p => p.length >= 12)) break;
                     cur = cur.parentElement;
                 }
-                if (el.getAttribute('aria-label') && isUseful(el.getAttribute('aria-label'))) parts.push(clean(el.getAttribute('aria-label')));
-                if (el.getAttribute('placeholder') && isUseful(el.getAttribute('placeholder'))) parts.push(clean(el.getAttribute('placeholder')));
+
                 if (el.name) parts.push(clean(el.name.replace(/[_\\[\\]-]+/g, ' ')));
                 if (el.id) parts.push(clean(el.id.replace(/[_-]+/g, ' ')));
                 return Array.from(new Set(parts.filter(Boolean))).join(' | ');
@@ -349,7 +361,8 @@ class ExternalATSApplier:
                     if inp.get_attribute("readonly") is not None:
                         continue
                 role = (inp.get_attribute("role") or "").lower()
-                if role == "combobox":
+                inp_id = (inp.get_attribute("id") or "").lower()
+                if role == "combobox" or inp_id.startswith("react-select"):
                     continue
                 ph_low = (inp.get_attribute("placeholder") or "").strip().lower()
                 aria_auto = (inp.get_attribute("aria-autocomplete") or "").lower()
@@ -419,13 +432,19 @@ class ExternalATSApplier:
                             opt.click()
                         continue
                     inp.fill(str(ans))
+                    # Fix react-phone-number-input auto-detecting leading '7' of 7988105180 as +7 Russia
+                    if input_type == "tel":
+                        time.sleep(0.2)
+                        now_v = (inp.input_value() or "").strip()
+                        if now_v.startswith("+7") or now_v.startswith("7 988"):
+                            inp.fill(f"+91 {ans}")
             except Exception:
                 pass
 
         # 2b. Custom React-Select / ARIA combobox / listbox dropdowns
         combos = page.query_selector_all(
             "input[role='combobox'], button[aria-haspopup='listbox'], "
-            "div[role='combobox'], div[role='listbox'], .select__control"
+            "div[role='combobox'], div[role='listbox'], .select__control, [class*='-control']:has(input[id*='react-select'])"
         )
         for combo in combos:
             try:
@@ -437,7 +456,7 @@ class ExternalATSApplier:
                 combo.scroll_into_view_if_needed()
                 combo.click(timeout=2000)
                 time.sleep(0.5)
-                opt_els = [o for o in page.query_selector_all("[role='option'], .select__option") if o.is_visible()]
+                opt_els = [o for o in page.query_selector_all("[role='option'], .select__option, [class*='-option'], [id*='react-select'][id*='-option-']") if o.is_visible()]
                 if opt_els:
                     opt_texts = [(o.inner_text() or "").strip() for o in opt_els]
                     best_idx = QuestionAnswerer.choose_best_option(ctx, opt_texts, job_context=job_context, platform="External ATS")
