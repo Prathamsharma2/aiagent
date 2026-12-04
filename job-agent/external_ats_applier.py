@@ -28,6 +28,14 @@ class ExternalATSApplier:
         "brassring.com",
         "ultipro.com",
         "dayforcehcm.com",
+        "darwinbox.in",
+        "peoplestrong.com",
+        "avature.",
+        "amazon.jobs",
+        "internshala.com",
+        "hirist.com",
+        "glassdoor.",
+        "indeed.",
     )
 
     SUPPORTED_ATS_HINTS = (
@@ -295,15 +303,20 @@ class ExternalATSApplier:
                 if is_textarea and len(cur_val) > 25:
                     continue
 
-                ans = QuestionAnswerer.answer_text_or_textarea(
-                    ctx,
-                    user_data,
-                    job_context=job_context,
-                    is_num=(input_type == "number"),
-                    is_textarea=is_textarea,
-                    is_date=(input_type == "date"),
-                    platform="External ATS",
-                )
+                if input_type == "email":
+                    ans = user_data.get("email", "kkrpratham33@gmail.com")
+                elif input_type == "tel":
+                    ans = user_data.get("phone", "7988105180")
+                else:
+                    ans = QuestionAnswerer.answer_text_or_textarea(
+                        ctx,
+                        user_data,
+                        job_context=job_context,
+                        is_num=(input_type == "number"),
+                        is_textarea=is_textarea,
+                        is_date=(input_type == "date"),
+                        platform="External ATS",
+                    )
                 if ans is None:
                     continue
 
@@ -501,14 +514,16 @@ class ExternalATSApplier:
                 print(f"    ⏭️ No direct unauthenticated application form detected on {domain} — skipping.")
                 return False, "skipped_no_form"
 
-            # 5. Upload locked resume first, then fill form fields
+            # 5. Upload locked resume first, wait briefly for async form expansion, then 2-pass fill
             uploaded = ExternalATSApplier._upload_resume(scope, resume_path)
             if uploaded:
                 print(f"    📎 Uploaded resume: {os.path.basename(resume_path)}")
 
             ExternalATSApplier._fill_form(scope, job_title, company_name, job_desc, user_data)
+            time.sleep(0.8)
+            ExternalATSApplier._fill_form(scope, job_title, company_name, job_desc, user_data)
 
-            # 6. Locate & click final Submit button
+            # 6. Support multi-step Next/Continue buttons if present before final Submit, then Submit
             submit_selectors = [
                 "button[type='submit']:has-text('Submit')",
                 "input[type='submit']",
@@ -525,22 +540,65 @@ class ExternalATSApplier:
                 "button[type='submit']",
                 "[role='button']:has-text('Submit')",
             ]
-            submit_btn = None
-            for sel in submit_selectors:
-                try:
-                    cand = scope.query_selector(sel)
-                    if cand and cand.is_visible() and cand.is_enabled():
-                        btn_txt = (cand.inner_text() or cand.get_attribute("value") or "").strip()
-                        is_paid_sub, _ = FreeGuard.check_text_for_paid(btn_txt)
-                        if is_paid_sub:
-                            print(f"    🛑 [FREE GUARD] Blocked paid submit button: {btn_txt}")
-                            return False, "blocked_paid"
-                        if any(skip in btn_txt.lower() for skip in ["search", "sign in", "log in", "login", "subscribe", "pay"]):
-                            continue
-                        submit_btn = cand
+
+            def _find_action_button(selectors):
+                for sel in selectors:
+                    try:
+                        for cand in scope.query_selector_all(sel):
+                            if cand and cand.is_visible() and cand.is_enabled():
+                                btn_txt = (cand.inner_text() or cand.get_attribute("value") or "").strip()
+                                is_paid_sub, _ = FreeGuard.check_text_for_paid(btn_txt)
+                                if is_paid_sub:
+                                    return cand, "BLOCKED_PAID", btn_txt
+                                low = btn_txt.lower()
+                                if any(skip in low for skip in ["search", "sign in", "log in", "login", "subscribe", "pay", "cookie"]):
+                                    continue
+                                return cand, "OK", btn_txt
+                    except Exception:
+                        pass
+                return None, "", ""
+
+            # Up to 2 intermediate "Next" / "Continue" steps if Submit isn't ready yet
+            for _ in range(2):
+                sub_cand, status_flag, _ = _find_action_button(submit_selectors)
+                if sub_cand or status_flag == "BLOCKED_PAID":
+                    break
+                nxt_cand, nxt_flag, _ = _find_action_button([
+                    "form button:has-text('Next')",
+                    "form button:has-text('Continue')",
+                    "button:has-text('Next'):not(:has-text('Previous'))",
+                ])
+                if nxt_cand and nxt_flag == "OK":
+                    try:
+                        nxt_cand.scroll_into_view_if_needed()
+                        nxt_cand.click(timeout=3000)
+                        time.sleep(2.0)
+                        ExternalATSApplier._fill_form(scope, job_title, company_name, job_desc, user_data)
+                    except Exception:
                         break
-                except Exception:
-                    pass
+                else:
+                    break
+
+            submit_btn, status_flag, btn_txt = _find_action_button(submit_selectors)
+            if not submit_btn and status_flag != "BLOCKED_PAID":
+                # Some ATS pages (e.g. Teamtailor) render quick-upload before clicking "Apply for this job" opens the Submit modal
+                for rev_sel in ["button:has-text('Apply for this job')", "a:has-text('Apply for this job')", "button:has-text(\"I'm interested\")"]:
+                    try:
+                        rb = scope.query_selector(rev_sel)
+                        if rb and rb.is_visible() and rb.is_enabled():
+                            rb.scroll_into_view_if_needed()
+                            rb.click(timeout=3000)
+                            time.sleep(2.0)
+                            ExternalATSApplier._upload_resume(scope, resume_path)
+                            ExternalATSApplier._fill_form(scope, job_title, company_name, job_desc, user_data)
+                            submit_btn, status_flag, btn_txt = _find_action_button(submit_selectors)
+                            break
+                    except Exception:
+                        pass
+
+            if status_flag == "BLOCKED_PAID":
+                print(f"    🛑 [FREE GUARD] Blocked paid submit button: {btn_txt}")
+                return False, "blocked_paid"
 
             if not submit_btn:
                 print("    ⏭️ Could not locate an enabled Submit button on external form — skipping.")
