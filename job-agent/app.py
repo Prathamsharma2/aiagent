@@ -41,13 +41,13 @@ def get_user_data(cover_letter="", resume_path=""):
         "edu_end_month": "August",
         "gpa": "8.5",
 
-        # Work Experience (from Resume: Quikry / SkyBrisk)
-        "current_company": "Quikry",
+        # Work Experience (from Resume: HastyGo / Best Deal / SkyBrisk)
+        "current_company": "HastyGo",
         "current_title": "Software Engineer",
         "ds_company": "SkyBrisk",
         "ds_title": "Data Science Intern",
         "work_start_year": "2025",
-        "work_start_month": "April",
+        "work_start_month": "July",
 
         # Experience Duration (Strictly 6 months; integer 1 for year inputs to avoid 'Invalid input' errors)
         "experience": "6 months",
@@ -132,9 +132,12 @@ def run_agent():
     # 2. Locate Resume
     script_dir = os.path.dirname(os.path.abspath(__file__))
     webd_resume = os.path.join(script_dir, "resume/WebDresume.pdf")
-    ds_resume = os.path.join(script_dir, "resume/Pratham_Sharma_Resume_Final_Dated.pdf")
-    if not os.path.exists(ds_resume):
-        ds_resume = os.path.join(script_dir, "resume/Datascienceresume.pdf")
+    ds_candidates = [
+        os.path.join(script_dir, "resume/Pratham_Sharma_Resume_Gaps_Reduced.pdf"),
+        os.path.join(script_dir, "resume/Pratham_Sharma_Resume_Final_Dated.pdf"),
+        os.path.join(script_dir, "resume/Datascienceresume.pdf"),
+    ]
+    ds_resume = next((p for p in ds_candidates if os.path.exists(p)), ds_candidates[-1])
 
     if track == "webd" and os.path.exists(webd_resume):
         default_resume = webd_resume
@@ -185,7 +188,7 @@ def run_agent():
             li_page = ctx.pages[0] if ctx.pages else ctx.new_page()
             naukri_page = ctx.new_page()
 
-            applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=(track != "all"))
+            applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=(track != "all"), allow_external=True)
             applier.attach_shared_session(ctx, li_page)
 
             naukri = NaukriApplier(headless=False)
@@ -242,14 +245,17 @@ def run_agent():
                 pass
 
     # ==========================================
-    # SINGLE PLATFORM: LINKEDIN ONLY
+    # SINGLE PLATFORM: LINKEDIN ONLY (Easy Apply + External ATS)
     # ==========================================
     elif platform == "linkedin":
         print("\n" + "=" * 50)
-        print("💼 STARTING LINKEDIN EASY APPLY HUNT")
+        print("💼 STARTING LINKEDIN HUNT (Easy Apply + External ATS)")
         print("=" * 50)
-        applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=(track != "all"))
-        linkedin_jobs = searcher.search_jobs_for_roles(all_target_roles[:6], location="India", count_per_role=25, platform="linkedin")
+        applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=(track != "all"), allow_external=True)
+        # Prioritize fast Easy Apply first, then include non-Easy-Apply external company ATS jobs
+        linkedin_easy = searcher.search_jobs_for_roles(all_target_roles[:6], location="India", count_per_role=25, platform="linkedin", easy_apply_only=True)
+        linkedin_ext = searcher.search_jobs_for_roles(all_target_roles[:4], location="India", count_per_role=25, platform="linkedin", easy_apply_only=False)
+        linkedin_jobs = linkedin_easy + linkedin_ext
         try:
             for job in linkedin_jobs:
                 if total_applied >= 20:

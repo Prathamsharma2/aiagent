@@ -34,12 +34,12 @@ class JobSearcher:
         ]
 
     # ==========================================
-    # 1. LINKEDIN EASY APPLY (100% Free)
+    # 1. LINKEDIN EASY APPLY + EXTERNAL (100% Free)
     # ==========================================
-    def _build_linkedin_jobs(self, role, location="India", count=25, time_filter="r604800", exp_filter="1,2,3"):
+    def _build_linkedin_jobs(self, role, location="India", count=25, time_filter="r604800", exp_filter="1,2,3", easy_apply_only=True):
         """
-        Build LinkedIn Easy Apply job URLs for a given role.
-        - f_AL=true: Easy Apply
+        Build LinkedIn job URLs for a given role.
+        - f_AL=true: Easy Apply (when easy_apply_only=True)
         - f_E=1,2,3: Internship, Entry level, Associate (matches 6 months experience)
         - f_TPR=r604800: Past 7 days (fresh listings for early applicant / Premium advantage)
         - geoId=102713980: India
@@ -47,23 +47,25 @@ class JobSearcher:
         query = urllib.parse.quote(role)
         loc = urllib.parse.quote(location)
         geo_id = "&geoId=102713980" if location.lower() == "india" else ""
-        
+        easy_param = "&f_AL=true" if easy_apply_only else ""
+
         base = (
             f"https://www.linkedin.com/jobs/search/"
-            f"?keywords={query}&location={loc}{geo_id}&f_AL=true"
+            f"?keywords={query}&location={loc}{geo_id}{easy_param}"
         )
         if exp_filter:
             base += f"&f_E={urllib.parse.quote(exp_filter)}"
         if time_filter:
             base += f"&f_TPR={time_filter}"
 
+        mode_label = "Easy Apply" if easy_apply_only else "Easy Apply + External ATS"
         jobs = []
         for page_offset in range(0, max(count, 25), 25):
             jobs.append({
                 "platform": "linkedin",
                 "title": role,
                 "url": f"{base}&start={page_offset}",
-                "desc": f"LinkedIn Easy Apply listing for {role} in {location}",
+                "desc": f"LinkedIn {mode_label} listing for {role} in {location}",
             })
         return jobs
 
@@ -152,7 +154,7 @@ class JobSearcher:
     # ==========================================
     # General Search API
     # ==========================================
-    def search_jobs_for_roles(self, roles, location="India", count_per_role=25, platform="linkedin"):
+    def search_jobs_for_roles(self, roles, location="India", count_per_role=25, platform="linkedin", easy_apply_only=True):
         """
         Search for jobs across specified platform.
         platform can be: 'linkedin', 'naukri', 'wwr', 'yc', or 'all'
@@ -162,7 +164,7 @@ class JobSearcher:
 
         for r in roles:
             if platform in ["linkedin", "all"]:
-                all_jobs.extend(self._build_linkedin_jobs(r, location, count=count_per_role))
+                all_jobs.extend(self._build_linkedin_jobs(r, location, count=count_per_role, easy_apply_only=easy_apply_only))
             if platform in ["naukri", "all"]:
                 all_jobs.extend(self._build_naukri_jobs(r, location, experience=0))
             if platform in ["wwr", "all"]:

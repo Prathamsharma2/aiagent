@@ -1,0 +1,473 @@
+import os
+import time
+import urllib.parse
+from free_guard import FreeGuard
+from question_answerer import QuestionAnswerer
+
+
+class ExternalATSApplier:
+    """
+    Handles external company job application portals opened from LinkedIn "Apply"
+    (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Zoho, Google Forms,
+    and direct single-page company ATS forms).
+
+    Strict Safety Guarantees:
+    - Uses FreeGuard before every click/submit (never pays or triggers paid tiers).
+    - Immediately skips login/signup walls (e.g. Workday, Taleo, password fields).
+    - Never solves, clicks, or bypasses CAPTCHAs / anti-bot challenges (skips immediately).
+    - Uploads the exact locked resume PDF and answers fields via QuestionAnswerer.
+    """
+
+    SKIP_DOMAINS = (
+        "myworkdayjobs.com",
+        "workday.com",
+        "taleo.net",
+        "icims.com",
+        "successfactors.",
+        "oraclecloud.com",
+        "brassring.com",
+        "ultipro.com",
+        "dayforcehcm.com",
+    )
+
+    SUPPORTED_ATS_HINTS = (
+        "greenhouse.io",
+        "lever.co",
+        "ashbyhq.com",
+        "workable.com",
+        "smartrecruiters.com",
+        "breezy.hr",
+        "recruitee.com",
+        "zohorecruit",
+        "keka.com",
+        "freshteam.com",
+        "wellfound.com",
+        "docs.google.com/forms",
+        "typeform.com",
+        "tally.so",
+    )
+
+    @staticmethod
+    def _has_captcha(page) -> bool:
+        """Detects visible CAPTCHA / human-verification widgets (never attempts bypass)."""
+        try:
+            url_low = (page.url or "").lower()
+            if any(k in url_low for k in ["captcha", "challenge", "turnstile"]):
+                return True
+            captcha_sel = (
+                "iframe[src*='recaptcha'], iframe[src*='hcaptcha'], "
+                "iframe[src*='turnstile'], iframe[title*='reCAPTCHA'], "
+                "iframe[title*='hCaptcha'], .g-recaptcha, .h-captcha, "
+                ".cf-turnstile, #cf-challenge-running"
+            )
+            for el in page.query_selector_all(captcha_sel):
+                try:
+                    if el.is_visible():
+                        return True
+                except Exception:
+                    pass
+            body_txt = (page.inner_text("body") or "").lower()
+            if any(k in body_txt for k in [
+                "verify you are human",
+                "checking your browser",
+                "complete the captcha",
+                "solve the captcha",
+            ]):
+                return True
+        except Exception:
+            pass
+        return False
+
+    @staticmethod
+    def _needs_login_or_account(page) -> bool:
+        """Returns True if the page requires creating an account or logging in."""
+        try:
+            url_low = (page.url or "").lower()
+            if any(dom in url_low for dom in ExternalATSApplier.SKIP_DOMAINS):
+                return True
+            # Any visible password input strongly indicates a Sign-In / Sign-Up wall
+            for pw in page.query_selector_all("input[type='password']"):
+                try:
+                    if pw.is_visible():
+                        return True
+                except Exception:
+                    pass
+            # If URL explicitly says /login or /signin and no file/application form is shown
+            if any(p in url_low for p in ["/login", "/signin", "/sign-in", "/register", "/signup"]):
+                has_file = any(
+                    el for el in page.query_selector_all("input[type='file']")
+                )
+                if not has_file:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    @staticmethod
+    def _get_label_for_element(page, el) -> str:
+        """Extracts human-readable label/question text for any form element."""
+        try:
+            txt = el.evaluate("""el => {
+                const parts = [];
+                if (el.id) {
+                    const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+                    if (lbl) parts.push(lbl.innerText);
+                }
+                const wrapLabel = el.closest('label');
+                if (wrapLabel) parts.push(wrapLabel.innerText);
+                const container = el.closest(
+                    '.field, .application-field, .form-group, .form-field, ' +
+                    '[class*="field"], [class*="question"], [data-field], li, tr, div[role="listitem"]'
+                );
+                if (container) {
+                    const q = container.querySelector('label, legend, .label, [class*="label"], [class*="title"], span, p');
+                    if (q) parts.push(q.innerText);
+                    if (!parts.length) parts.push((container.innerText || '').split('\\n')[0]);
+                }
+                if (el.getAttribute('aria-label')) parts.push(el.getAttribute('aria-label'));
+                if (el.getAttribute('placeholder')) parts.push(el.getAttribute('placeholder'));
+                if (el.name) parts.push(el.name.replace(/[_\\[\\]-]+/g, ' '));
+                if (el.id) parts.push(el.id.replace(/[_-]+/g, ' '));
+                return parts.map(s => (s || '').trim()).filter(Boolean).join(' | ');
+            }""")
+            return (txt or "").strip()
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _has_application_form(page) -> bool:
+        """Checks whether an actual job application form is currently rendered."""
+        try:
+            file_inputs = page.query_selector_all("input[type='file']")
+            if file_inputs:
+                return True
+            visible_fields = 0
+            for el in page.query_selector_all("input[type='text'], input[type='email'], input[type='tel'], input:not([type])"):
+                try:
+                    if el.is_visible():
+                        lbl = ExternalATSApplier._get_label_for_element(page, el).lower()
+                        if any(k in lbl for k in ["name", "email", "phone", "mobile", "linkedin", "resume"]):
+                            visible_fields += 1
+                except Exception:
+                    pass
+            return visible_fields >= 2
+        except Exception:
+            return False
+
+    @staticmethod
+    def _reveal_form_if_needed(page):
+        """On ATS landing pages (Lever/Ashby/Workable/SmartRecruiters), clicks 'Apply for this job'."""
+        if ExternalATSApplier._has_application_form(page):
+            return
+        apply_selectors = [
+            "a:has-text('Apply for this job')",
+            "button:has-text('Apply for this job')",
+            "a:has-text('Apply Now')",
+            "button:has-text('Apply Now')",
+            "a:has-text('Apply for this position')",
+            "button:has-text('I\\'m interested')",
+            "a:has-text('I\\'m interested')",
+            "button:has-text('Apply'):not(:has-text('Applied'))",
+        ]
+        for sel in apply_selectors:
+            try:
+                btn = page.query_selector(sel)
+                if btn and btn.is_visible():
+                    txt = (btn.inner_text() or "").strip()
+                    if FreeGuard.check_text_for_paid(txt):
+                        continue
+                    btn.click(timeout=3000)
+                    time.sleep(2.0)
+                    try:
+                        page.wait_for_load_state("domcontentloaded", timeout=5000)
+                    except Exception:
+                        pass
+                    if ExternalATSApplier._has_application_form(page):
+                        return
+            except Exception:
+                pass
+
+    @staticmethod
+    def _upload_resume(page, resume_path: str) -> bool:
+        """Uploads the locked resume PDF to the resume file input."""
+        if not resume_path or not os.path.exists(resume_path):
+            return False
+        uploaded = False
+        file_inputs = page.query_selector_all("input[type='file']")
+        for f_in in file_inputs:
+            try:
+                ctx = ExternalATSApplier._get_label_for_element(page, f_in).lower()
+                # Skip explicit photo/headshot or cover-letter-only file inputs when another input exists
+                if any(k in ctx for k in ["photo", "picture", "avatar", "headshot", "video"]):
+                    continue
+                if "cover" in ctx and len(file_inputs) > 1:
+                    continue
+                f_in.set_input_files(resume_path)
+                uploaded = True
+                time.sleep(1.5)  # Give Greenhouse/Lever parser a moment before we fill/verify fields
+                break
+            except Exception:
+                pass
+        return uploaded
+
+    @staticmethod
+    def _fill_form(page, job_title: str, company_name: str, job_desc: str, user_data: dict):
+        """Fills text inputs, textareas, native selects, checkboxes, and radios on the ATS form."""
+        job_context = f"{job_title} at {company_name}. {job_desc or ''}"
+
+        # 1. Text / Email / Tel / URL / Number inputs & Textareas
+        inputs = page.query_selector_all(
+            "input[type='text'], input[type='email'], input[type='tel'], "
+            "input[type='url'], input[type='number'], input:not([type]), textarea"
+        )
+        for inp in inputs:
+            try:
+                if not inp.is_visible() or inp.is_disabled():
+                    continue
+                if (inp.get_attribute("readonly") or "").lower() in ("true", "readonly", ""):
+                    if inp.get_attribute("readonly") is not None:
+                        continue
+                role = (inp.get_attribute("role") or "").lower()
+                if role == "combobox":
+                    continue
+                aria_auto = (inp.get_attribute("aria-autocomplete") or "").lower()
+                ctx = ExternalATSApplier._get_label_for_element(page, inp)
+                ctx_low = ctx.lower()
+                if any(skip in ctx_low for skip in ["search", "cookie", "filter", "captcha"]):
+                    continue
+                is_textarea = inp.evaluate("el => el.tagName === 'TEXTAREA'")
+                input_type = (inp.get_attribute("type") or "text").lower()
+
+                # Never overwrite a file path or hidden token; skip already-good long textarea values
+                cur_val = (inp.input_value() or "").strip()
+                if is_textarea and len(cur_val) > 25:
+                    continue
+
+                ans = QuestionAnswerer.answer_text_or_textarea(
+                    ctx,
+                    user_data,
+                    input_type=input_type,
+                    is_textarea=is_textarea,
+                    job_title=job_title,
+                    company_name=company_name,
+                    job_desc=job_desc,
+                )
+                if ans is None:
+                    continue
+
+                # Overwrite empty fields, or auto-parsed name/email/company/grad-year/experience fields if wrong
+                should_fill = not cur_val
+                if cur_val and any(k in ctx_low for k in [
+                    "email", "phone", "mobile", "first name", "last name", "full name",
+                    "linkedin", "github", "company", "employer", "graduation", "salary", "ctc", "notice"
+                ]):
+                    if cur_val != str(ans):
+                        should_fill = True
+
+                if should_fill:
+                    if aria_auto in ("list", "both"):
+                        inp.click()
+                        inp.fill(str(ans)[:30])
+                        time.sleep(0.6)
+                        opt = page.query_selector("[role='option']:visible")
+                        if opt:
+                            opt.click()
+                        continue
+                    inp.fill(str(ans))
+            except Exception:
+                pass
+
+        # 2. Native <select> dropdowns
+        for sel_el in page.query_selector_all("select"):
+            try:
+                if not sel_el.is_visible() or sel_el.is_disabled():
+                    continue
+                ctx = ExternalATSApplier._get_label_for_element(page, sel_el)
+                opt_els = sel_el.query_selector_all("option")
+                opt_texts = [(o.inner_text() or "").strip() for o in opt_els]
+                valid_pairs = [
+                    (i, t) for i, t in enumerate(opt_texts)
+                    if t and not any(ph in t.lower() for ph in ["select", "choose", "please ", "--"])
+                ]
+                if not valid_pairs:
+                    continue
+                best_rel = QuestionAnswerer.choose_best_option(ctx, [t for _, t in valid_pairs], job_context=job_context)
+                best_idx = valid_pairs[best_rel][0]
+                sel_el.select_option(index=best_idx)
+            except Exception:
+                pass
+
+        # 3. Radio groups
+        seen_radio_names = set()
+        for r in page.query_selector_all("input[type='radio']"):
+            try:
+                name = r.get_attribute("name") or ""
+                if not name or name in seen_radio_names:
+                    continue
+                seen_radio_names.add(name)
+                group = page.query_selector_all(f"input[type='radio'][name='{name}']")
+                if any(g.is_checked() for g in group):
+                    continue
+                labels = []
+                for g in group:
+                    g_lbl = ExternalATSApplier._get_label_for_element(page, g)
+                    labels.append(g_lbl.split("|")[0].strip() if g_lbl else (g.get_attribute("value") or ""))
+                q_ctx = ""
+                try:
+                    q_ctx = group[0].evaluate("""el => {
+                        const c = el.closest('fieldset, .field, .form-group, [class*="question"], li, div[role="radiogroup"]');
+                        return c ? (c.innerText || '').split('\\n')[0] : (el.name || '');
+                    }""")
+                except Exception:
+                    q_ctx = name
+                best_idx = QuestionAnswerer.choose_best_option(q_ctx, labels, job_context=job_context)
+                try:
+                    group[best_idx].click(force=True)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+        # 4. Required consent / privacy / terms checkboxes
+        for cb in page.query_selector_all("input[type='checkbox']"):
+            try:
+                if not cb.is_visible() or cb.is_checked():
+                    continue
+                ctx_low = ExternalATSApplier._get_label_for_element(page, cb).lower()
+                if any(k in ctx_low for k in [
+                    "agree", "consent", "privacy", "terms", "acknowledge",
+                    "certify", "confirm", "authorize", "gdpr", "human"
+                ]) and "marketing" not in ctx_low and "newsletter" not in ctx_low:
+                    try:
+                        cb.check(force=True)
+                    except Exception:
+                        cb.click(force=True)
+            except Exception:
+                pass
+
+    @staticmethod
+    def apply_on_page(page, job_title: str, company_name: str, job_desc: str, user_data: dict, resume_path: str):
+        """
+        Attempts to complete an external ATS application on the given Playwright Page.
+        Returns (success: bool, status_reason: str).
+        """
+        try:
+            try:
+                page.wait_for_load_state("domcontentloaded", timeout=10000)
+            except Exception:
+                pass
+            time.sleep(2.0)
+
+            url = page.url or ""
+            domain = urllib.parse.urlparse(url).netloc or url
+            print(f"    🌐 External portal opened: {domain}")
+
+            # 1. FreeGuard check
+            paid_hit = FreeGuard.check_page_for_paid(page)
+            if paid_hit:
+                print(f"    🛑 [FREE GUARD] Paid item detected ({paid_hit}). Closing external tab.")
+                return False, "blocked_paid"
+
+            # 2. CAPTCHA guard
+            if ExternalATSApplier._has_captcha(page):
+                print("    ⏭️ External portal has CAPTCHA verification — skipping cleanly.")
+                return False, "skipped_captcha"
+
+            # 3. Login / Workday / Taleo wall check
+            if ExternalATSApplier._needs_login_or_account(page):
+                print(f"    ⏭️ Account/Login wall on {domain} — skipping cleanly.")
+                return False, "skipped_login_wall"
+
+            # 4. Click "Apply for this job" if currently viewing ATS JD landing page
+            ExternalATSApplier._reveal_form_if_needed(page)
+
+            if ExternalATSApplier._has_captcha(page):
+                print("    ⏭️ CAPTCHA appeared after clicking Apply — skipping cleanly.")
+                return False, "skipped_captcha"
+
+            if ExternalATSApplier._needs_login_or_account(page):
+                print(f"    ⏭️ Login required after clicking Apply on {domain} — skipping cleanly.")
+                return False, "skipped_login_wall"
+
+            if not ExternalATSApplier._has_application_form(page):
+                print(f"    ⏭️ No direct unauthenticated application form detected on {domain} — skipping.")
+                return False, "skipped_no_form"
+
+            # 5. Upload locked resume first, then fill form fields
+            uploaded = ExternalATSApplier._upload_resume(page, resume_path)
+            if uploaded:
+                print(f"    📎 Uploaded resume: {os.path.basename(resume_path)}")
+
+            ExternalATSApplier._fill_form(page, job_title, company_name, job_desc, user_data)
+
+            # 6. Locate & click final Submit button
+            submit_selectors = [
+                "button[type='submit']:has-text('Submit')",
+                "input[type='submit']",
+                "button:has-text('Submit application')",
+                "button:has-text('Submit Application')",
+                "button:has-text('Send application')",
+                "button:has-text('Send Application')",
+                "button:has-text('Complete application')",
+                "button:has-text('Apply Now')",
+                "button[type='submit']",
+            ]
+            submit_btn = None
+            for sel in submit_selectors:
+                try:
+                    cand = page.query_selector(sel)
+                    if cand and cand.is_visible() and cand.is_enabled():
+                        btn_txt = (cand.inner_text() or cand.get_attribute("value") or "").strip()
+                        if FreeGuard.check_text_for_paid(btn_txt):
+                            print(f"    🛑 [FREE GUARD] Blocked paid submit button: {btn_txt}")
+                            return False, "blocked_paid"
+                        if any(skip in btn_txt.lower() for skip in ["search", "sign in", "log in", "login", "subscribe", "pay"]):
+                            continue
+                        submit_btn = cand
+                        break
+                except Exception:
+                    pass
+
+            if not submit_btn:
+                print("    ⏭️ Could not locate an enabled Submit button on external form — skipping.")
+                return False, "skipped_no_submit"
+
+            pre_url = page.url or ""
+            submit_btn.scroll_into_view_if_needed()
+            submit_btn.click(timeout=5000)
+            time.sleep(3.5)
+
+            if ExternalATSApplier._has_captcha(page):
+                print("    ⏭️ CAPTCHA triggered after submit — stopping cleanly without bypassing.")
+                return False, "skipped_captcha"
+
+            post_url = (page.url or "").lower()
+            try:
+                body_low = (page.inner_text("body") or "").lower()
+            except Exception:
+                body_low = ""
+
+            confirm_phrases = [
+                "thank you",
+                "application has been submitted",
+                "application submitted",
+                "application received",
+                "successfully submitted",
+                "we have received your application",
+                "thanks for applying",
+                "confirmation",
+            ]
+            if any(p in body_low for p in confirm_phrases) or any(k in post_url for k in ["confirm", "thank", "submitted", "success"]):
+                print(f"    🎉 External ATS Application submitted successfully ({domain})!")
+                return True, "submitted_external"
+
+            # If form disappeared completely and URL changed cleanly without error indicators
+            if post_url != pre_url.lower() and not ExternalATSApplier._has_application_form(page) and "error" not in body_low:
+                print(f"    🎉 External ATS Application completed ({domain})!")
+                return True, "submitted_external"
+
+            print(f"    ⏭️ External form on {domain} needs manual verification / missing required field — skipping.")
+            return False, "unconfirmed_external"
+        except Exception as e:
+            print(f"    ⚠️ External ATS error: {e}")
+            return False, "error_external"

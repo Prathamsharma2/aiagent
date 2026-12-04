@@ -9,15 +9,17 @@ from resume_router import ResumeRouter
 from free_guard import FreeGuard
 from question_answerer import QuestionAnswerer
 from linkedin_premium import LinkedInPremiumTools
+from external_ats_applier import ExternalATSApplier
 
 class JobApplier:
-    def __init__(self, use_tor=False, cover_letter_gen=None, resume_router=None, lock_resume=False):
+    def __init__(self, use_tor=False, cover_letter_gen=None, resume_router=None, lock_resume=False, allow_external=False):
         self.use_tor = use_tor
         self.playwright = None
         self.browser_context = None
         self.page = None
         self.owns_session = True
         self.lock_resume = lock_resume
+        self.allow_external = allow_external
         self.cl_gen = cover_letter_gen or CoverLetterGenerator()
         self.resume_router = None if lock_resume else (resume_router or ResumeRouter())
 
@@ -963,8 +965,34 @@ class JobApplier:
                         break
                     time.sleep(0.3)
 
-                if not ea_btn:
-                    print(f"  ⏭️ Job #{idx+1}: '{title}' (ID: {jid}) does not have Easy Apply in details pane. Skipping...")
+                ext_btn = None
+                if not ea_btn and self.allow_external:
+                    for sel in [
+                        "a.jobs-apply-button:not([aria-label*='filter'])",
+                        "button.jobs-apply-button:not([aria-label*='filter'])",
+                        ".jobs-apply-button--top-card a",
+                        ".jobs-apply-button--top-card button",
+                        ".jobs-details__top-card a:has-text('Apply')",
+                        ".jobs-details__top-card button:has-text('Apply')",
+                        ".jobs-s-apply a:has-text('Apply')",
+                        ".jobs-s-apply button:has-text('Apply')",
+                    ]:
+                        try:
+                            loc = self.page.locator(sel).first
+                            if loc.is_visible(timeout=250):
+                                b_id = (loc.get_attribute("id") or "").lower()
+                                b_aria = (loc.get_attribute("aria-label") or "").lower()
+                                b_txt = (loc.inner_text() or "").lower()
+                                if "searchfilter" in b_id or "filter" in b_aria or "applied" in b_txt:
+                                    continue
+                                if "apply" in b_txt or "apply" in b_aria:
+                                    ext_btn = loc
+                                    break
+                        except Exception:
+                            pass
+
+                if not ea_btn and not ext_btn:
+                    print(f"  ⏭️ Job #{idx+1}: '{title}' (ID: {jid}) does not have Easy Apply or External Apply. Skipping...")
                     continue
 
                 # Extract real company name and job description from the page
@@ -1002,6 +1030,63 @@ class JobApplier:
                     tailored_letter = self.cl_gen.generate(title, company_name, job_desc)
                     job_user_data["cover_letter"] = tailored_letter
                     print(f"  ✍️ Generated tailored cover letter ({len(tailored_letter)} chars)")
+
+                # Non-Easy Apply -> External Company ATS Flow
+                if not ea_btn and ext_btn:
+                    print(f"  🌐 Job #{idx+1}: '{title}' (ID: {jid}) - Opening External Company Apply...")
+                    before_pages = set(self.browser_context.pages)
+                    ext_page = None
+                    try:
+                        try:
+                            with self.browser_context.expect_page(timeout=6000) as new_p:
+                                try:
+                                    ext_btn.scroll_into_view_if_needed(timeout=1000)
+                                    ext_btn.click(timeout=2000)
+                                except Exception:
+                                    ext_btn.click(force=True)
+                            ext_page = new_p.value
+                        except Exception:
+                            # LinkedIn sometimes shows an interstitial "Before you continue" dialog
+                            cont = self.page.locator("button:has-text('Continue'), a:has-text('Continue applying')").first
+                            if cont and cont.is_visible(timeout=1200):
+                                with self.browser_context.expect_page(timeout=6000) as new_p:
+                                    cont.click(timeout=2000)
+                                ext_page = new_p.value
+
+                        if not ext_page:
+                            after_pages = [p for p in self.browser_context.pages if p not in before_pages]
+                            if after_pages:
+                                ext_page = after_pages[-1]
+
+                        if ext_page:
+                            submitted_ext, ext_status = ExternalATSApplier.apply_on_page(
+                                ext_page, title, company_name, job_desc, job_user_data, active_resume_path
+                            )
+                            if submitted_ext:
+                                if jid != "unknown":
+                                    self.mark_job_applied(jid, title)
+                                applied_count += 1
+                                print(f"  ✅ Externally applied to '{title}' ({ext_status})! Total on this page: {applied_count}")
+                                if premium_insights.get("recruiters"):
+                                    self.premium.handle_post_apply_outreach(
+                                        self.browser_context, premium_insights, title, company_name, job_desc
+                                    )
+                                time.sleep(3)
+                            else:
+                                if jid != "unknown":
+                                    self.session_skipped_ids.add(str(jid))
+                        else:
+                            print("  ⏭️ External Apply did not open a target portal tab. Skipping...")
+                            if jid != "unknown":
+                                self.session_skipped_ids.add(str(jid))
+                    finally:
+                        if ext_page and ext_page != self.page and not ext_page.is_closed():
+                            try:
+                                ext_page.close()
+                            except Exception:
+                                pass
+                        self._ensure_all_modals_closed()
+                    continue
 
                 # Click Easy Apply and start filling
                 print(f"  ⚡ Job #{idx+1}: '{title}' (ID: {jid}) - Starting Easy Apply...")
@@ -1363,12 +1448,13 @@ class JobApplier:
                             continue
 
                     if any(w in c_ctx for w in ["company", "employer"]):
+                        comp = user_data.get("current_company", "HastyGo")
                         combo.click()
                         time.sleep(0.3)
                         if hasattr(combo, 'fill'):
-                            combo.fill(user_data.get("current_company", "Quikry"))
+                            combo.fill(comp)
                             time.sleep(0.4)
-                        comp_opt = page.query_selector("div[role='option']:has-text('Quikry'), li[role='option']:has-text('Quikry')")
+                        comp_opt = page.query_selector(f"div[role='option']:has-text('{comp}'), li[role='option']:has-text('{comp}')")
                         if comp_opt:
                             comp_opt.click()
                             continue
@@ -1442,14 +1528,17 @@ class JobApplier:
             return found
 
         def _card_matches(info_low: str) -> bool:
-            if target_name in info_low:
+            target_stem = os.path.splitext(target_name)[0]
+            if target_name in info_low or target_stem in info_low:
                 return True
             if is_webd:
                 return "web" in info_low
-            # DS mode: must NOT match WebDresume!
+            # DS mode: must NOT match WebDresume or older dated resume when a newer stem is locked!
             if "web" in info_low:
                 return False
-            return any(k in info_low for k in ["pratham_sharma_resume_final", "final_dated", "datascience", "data_science", "pratham"])
+            if "gaps_reduced" in target_stem:
+                return "gaps_reduced" in info_low or "gaps reduced" in info_low
+            return any(k in info_low for k in ["pratham_sharma_resume_final", "final_dated", "datascience", "data_science"])
 
         def _select_card(card_el) -> bool:
             try:

@@ -11,8 +11,12 @@ class ResumeRouter:
             resume_dir = os.path.join(script_dir, "resume")
         self.resume_dir = resume_dir
         self.webd_resume = os.path.join(resume_dir, "WebDresume.pdf")
-        ds_named = os.path.join(resume_dir, "Pratham_Sharma_Resume_Final_Dated.pdf")
-        self.ds_resume = ds_named if os.path.exists(ds_named) else os.path.join(resume_dir, "Datascienceresume.pdf")
+        ds_candidates = [
+            os.path.join(resume_dir, "Pratham_Sharma_Resume_Gaps_Reduced.pdf"),
+            os.path.join(resume_dir, "Pratham_Sharma_Resume_Final_Dated.pdf"),
+            os.path.join(resume_dir, "Datascienceresume.pdf"),
+        ]
+        self.ds_resume = next((p for p in ds_candidates if os.path.exists(p)), ds_candidates[-1])
 
     def get_resume_for_job(self, job_title, job_desc=""):
         """

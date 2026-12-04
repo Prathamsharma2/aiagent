@@ -182,7 +182,7 @@ class LinkedInPremiumTools:
     def build_outreach_note(recruiter_name: str, job_title: str, company_name: str, job_desc: str = "") -> str:
         """
         Builds a high-impact, domain-tailored <= 295 char LinkedIn Premium connection note
-        highlighting real achievements (Quikry, SkyBrisk, 50% efficiency gain) and 15-day notice.
+        highlighting real achievements (HastyGo, SkyBrisk, 50% efficiency gain) and 15-day notice.
         """
         clean_title = LinkedInPremiumTools.clean_job_title(job_title)
         first_name = (recruiter_name or "there").split()[0]
@@ -194,26 +194,26 @@ class LinkedInPremiumTools:
         if any(k in combined for k in ["ai", "ml", "genai", "llm", "computer vision", "nlp", "machine learning"]):
             note = (
                 f"Hi {first_name}, applied for {clean_title} at {company}! "
-                f"Built production AI & ML pipelines ({skills_str}) at Quikry & SkyBrisk, "
+                f"Built production AI & ML pipelines ({skills_str}) at HastyGo & SkyBrisk, "
                 f"boosting workflow efficiency by 50%. Available in 15 days—would love to connect & share how I can add value!"
             )
         elif any(k in combined for k in ["data", "analyst", "analytics", "bi", "sql"]):
             note = (
                 f"Hi {first_name}, applied for {clean_title} at {company}! "
-                f"With hands-on {skills_str}, EDA & predictive modeling from SkyBrisk & Quikry (Chitkara B.E. CS '26, 15-day notice), "
+                f"With hands-on {skills_str}, EDA & predictive modeling from SkyBrisk & HastyGo (Chitkara B.E. CS '26, 15-day notice), "
                 f"I'd love to connect & drive data impact for your team!"
             )
         else:
             note = (
                 f"Hi {first_name}, applied for {clean_title} at {company}! "
-                f"Built scalable {skills_str} systems & AI automation at Quikry and Launched Global "
+                f"Built scalable {skills_str} systems & AI automation at HastyGo & SkyBrisk "
                 f"(8.5 GPA, 15-day notice). Would love to connect & contribute to {company}!"
             )
 
         if len(note) > 295:
             note = (
                 f"Hi {first_name}, applied for {clean_title} at {company}! "
-                f"Built real-world {skills_str} systems at Quikry & SkyBrisk (15-day notice). "
+                f"Built real-world {skills_str} systems at HastyGo & SkyBrisk (15-day notice). "
                 f"Excited to connect & add value to your team!"
             )
         return note[:295]

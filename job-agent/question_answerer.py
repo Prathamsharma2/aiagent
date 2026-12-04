@@ -25,12 +25,11 @@ class QuestionAnswerer:
         "Candidate: Pratham Sharma | B.E. Computer Science, Chitkara University (May 2023 - Aug 2026, 8.5 GPA) | Haryana, India.\n"
         "Phone: 7988105180 | Email: kkrpratham33@gmail.com | Notice Period: 15 days | Current CTC: 0 | Expected CTC: 12 LPA (1200000).\n"
         "Experience (6+ months hands-on):\n"
-        "1. Software Engineer / Full-Stack Developer at Quikry (Apr 2025 - Present): Built GenAI medical assistant, fine-tuned LLM & ML models on healthcare datasets, built logistics platform with Python/Django/Node.js/React Native.\n"
-        "2. Data Science Intern at SkyBrisk (Aug 2025 - Present): Data cleaning, EDA using Pandas/NumPy, ML prediction & classification models, insights & visualization.\n"
-        "3. Web Development Intern at Launched Global (Nov 2025 - Dec 2025): Built React.js UI components and FastAPI REST APIs.\n"
-        "4. Founder & Software Developer at Best Deal (Jul 2025 - Aug 2025): Backend APIs, workflow automation, AI agents.\n"
-        "Key Projects: Nexora (Python, LangChain, Pinecone, FastAPI AI Automation Suite - 50% efficiency gain), AI Transport Management System (Electron, React, Python, Supabase - 60+ pages).\n"
-        "Certifications: Oracle Certified OCI 2025 Generative AI Professional (OCP), TATA GenAI Data Analytics Simulation, Deloitte Data Analytics Simulation, JPMorgan Chase Software Engineering Simulation.\n"
+        "1. Software Engineer / Full-Stack Developer at HastyGo (July 2025 - Present): Built GenAI medical assistant for patient data analysis & insights, fine-tuned LLM and ML models on real healthcare datasets.\n"
+        "2. Founder & Software Developer at Best Deal (July 2025 - Aug 2025): End-to-end software development, API integrations, data analysis, automated workflows & ML insights, AI agents.\n"
+        "3. Data Science Intern at SkyBrisk (Aug 2025 - Present): Data preprocessing, cleaning, EDA using Pandas/NumPy, ML algorithms for prediction & pattern recognition, visualizations & reports.\n"
+        "Key Projects: AI Transport Management System (Electron.js, React, Python, Supabase - 60+ pages), Quikry (Python/Django, Node.js, Talend Spoon, React Native logistics platform), Nexora (Python, Pinecone, LangChain, FastAPI - 50% efficiency gain), LinkedIn Auto Job Application Agent (Agentic AI, Playwright, Gmail).\n"
+        "Certifications: Oracle Certified OCI 2025 Generative AI Professional (OCP), TATA GenAI Data Analytics Simulation, TATA Data Visualisation, Deloitte Data Analytics Simulation, JPMorgan Chase Software Engineering Simulation, LinkedIn Learning Career Skills in Data Analytics (Dec 2026).\n"
         "Skills: Python, SQL, PostgreSQL, Pandas, NumPy, Scikit-learn, PyTorch, TensorFlow, LangChain, FastAPI, Django, React.js, Node.js, PowerBI, Tableau, MongoDB, Git."
     )
 
@@ -250,10 +249,10 @@ class QuestionAnswerer:
             if is_num:
                 return "2025"
             if any(fmt in q for fmt in ["year/month", "yyyy/mm", "yyyy-mm"]):
-                return "2025/04"
+                return "2025/07"
             if any(fmt in q for fmt in ["month/year", "mm/yyyy", "mm-yyyy"]):
-                return "04/2025"
-            return "April 2025"
+                return "07/2025"
+            return "July 2025"
 
         # 5. Notice Period / Availability (NEVER match 'interested in joining'!)
         if not any(w in q for w in ["why are you", "why do you", "interested in joining", "joining us", "joining our"]) and any(
@@ -275,7 +274,7 @@ class QuestionAnswerer:
 
         # 5d. Employers list / Referral BEFORE open-ended fallback
         if any(w in q for w in ["name your employers", "employers till date", "past employers", "previous employers"]):
-            return "Quikry | SkyBrisk | Best Deal | Launched Global"
+            return "HastyGo | SkyBrisk | Best Deal"
         if any(w in q for w in ["referred by", "who referred", "referrer", "were referred"]):
             return "None"
 
@@ -390,7 +389,7 @@ class QuestionAnswerer:
 
         # 13. Work History & Profile Headline
         if any(w in q for w in ["employer", "organization", "most recent company", "current company", "previous company"]) or ("company" in q and "about" not in q and "size" not in q):
-            return user_data.get("current_company", "Quikry")
+            return user_data.get("current_company", "HastyGo")
         if any(w in q for w in ["designation", "job title", "current title", "recent title", "role title"]):
             return user_data.get("current_title", "Software Engineer")
         if "headline" in q:
@@ -398,7 +397,7 @@ class QuestionAnswerer:
                 return "Computer Science Engineer | Data Science, Python, SQL, Machine Learning & GenAI"
             return "Computer Science Engineer | Full-Stack Developer (Python, React, FastAPI, Node.js)"
         if any(w in q for w in ["certification", "certifications", "certificate"]):
-            return "Oracle Certified Generative AI Professional (OCI 2025), TATA GenAI Data Analytics, Deloitte Data Analytics, JPMorgan Chase Software Engineering."
+            return "Oracle Certified Generative AI Professional (OCI 2025), TATA GenAI Data Analytics, TATA Data Visualisation, Deloitte Data Analytics, JPMorgan Chase Software Engineering, LinkedIn Learning Career Skills in Data Analytics."
 
         # 14. Smart Fallback for ANY unforeseen custom question
         if is_num:
@@ -427,7 +426,7 @@ class QuestionAnswerer:
         if "cover letter" in q:
             return user_data.get("cover_letter", "").strip() or (
                 f"Dear Hiring Team at {company},\n\n"
-                f"I am excited to apply for the {job_title} role. With hands-on experience at Quikry and SkyBrisk "
+                f"I am excited to apply for the {job_title} role. With hands-on experience at HastyGo and SkyBrisk "
                 f"working across {skills_str}, I am eager to contribute measurable impact and am available on a 15-day notice period.\n\n"
                 f"Sincerely,\nPratham Sharma | 7988105180"
             )
@@ -472,8 +471,8 @@ class QuestionAnswerer:
             )
         elif is_genai or any(k in q for k in ["llm", "rag", "langchain", "nlp", "generative"]):
             proof = (
-                "As a Software Engineer at Quikry and creator of the Nexora AI Automation Suite, I built a GenAI "
-                "medical assistant, fine-tuned LLMs and ML models on real datasets, and deployed LangChain + Pinecone + FastAPI pipelines "
+                "As a Software Engineer at HastyGo and creator of the Nexora AI Automation Suite, I built a GenAI "
+                "medical assistant, fine-tuned LLMs and ML models on real healthcare datasets, and deployed LangChain + Pinecone + FastAPI pipelines "
                 "that improved workflow efficiency by 50%."
             )
         elif is_ds_or_analytics:
@@ -484,12 +483,12 @@ class QuestionAnswerer:
             )
         elif is_web:
             proof = (
-                "Through my work at Quikry and Launched Global, I built responsive React.js frontends and high-performance "
-                "FastAPI/Django/Node.js backend APIs, including an AI Transport Management desktop/web platform with 60+ operational workflows."
+                "Through my work at HastyGo and Best Deal, I built responsive React.js/React Native frontends and high-performance "
+                "FastAPI/Django/Node.js backend APIs, including Quikry and an AI Transport Management desktop/web platform with 60+ operational features."
             )
         else:
             proof = (
-                "Across my work at Quikry (Software Engineer) and SkyBrisk (Data Science Intern), I have built production "
+                "Across my work at HastyGo (Software Engineer) and SkyBrisk (Data Science Intern), I have built production "
                 "Python backends, data analytics pipelines, and ML-powered automation tools."
             )
 

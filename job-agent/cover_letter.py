@@ -92,7 +92,7 @@ class CoverLetterGenerator:
 
 I am writing to express my strong enthusiasm for the {title} position at {org_ref}. With a solid background in Computer Science and practical experience building production-ready AI and software solutions, I am eager to contribute to {org_ref}'s high-impact engineering initiatives.
 
-Throughout my experience, my focus has been on {tech_focus}. During my work with Quikry and SkyBrisk, I led end-to-end development of AI-driven systems—from fine-tuning machine learning models on real-world datasets to optimizing predictive accuracy and building reliable backend services. Furthermore, my hands-on proficiency with {skills_summary} enables me to quickly ramp up and solve complex, data-intensive challenges.
+Throughout my experience, my focus has been on {tech_focus}. During my work with HastyGo and SkyBrisk, I led end-to-end development of AI-driven systems—from fine-tuning machine learning models on real-world datasets to optimizing predictive accuracy and building reliable backend services. Furthermore, my hands-on proficiency with {skills_summary} enables me to quickly ramp up and solve complex, data-intensive challenges.
 
 What excites me most about {org_ref} is your commitment to building scalable, technology-driven solutions. I pride myself on writing clean, maintainable code, adapting swiftly to modern tech stacks, and delivering measurable performance improvements.
 
