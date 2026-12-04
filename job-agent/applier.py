@@ -1122,9 +1122,10 @@ class JobApplier:
                     print(f"  🌐 Job #{idx+1}: '{title}' (ID: {jid}) - Opening External Company Apply...")
                     before_pages = set(self.browser_context.pages)
                     ext_page = None
+                    same_tab_redirect = False
                     try:
                         try:
-                            with self.browser_context.expect_page(timeout=6000) as new_p:
+                            with self.browser_context.expect_page(timeout=8000) as new_p:
                                 try:
                                     ext_btn.scroll_into_view_if_needed(timeout=1000)
                                     ext_btn.click(timeout=2000)
@@ -1133,16 +1134,22 @@ class JobApplier:
                             ext_page = new_p.value
                         except Exception:
                             # LinkedIn sometimes shows an interstitial "Before you continue" dialog
-                            cont = self.page.locator("button:has-text('Continue'), a:has-text('Continue applying')").first
-                            if cont and cont.is_visible(timeout=1200):
-                                with self.browser_context.expect_page(timeout=6000) as new_p:
-                                    cont.click(timeout=2000)
-                                ext_page = new_p.value
+                            cont = self.page.locator("div[role='dialog'] button:has-text('Continue'), div[role='dialog'] a:has-text('Continue'), button:has-text('Continue applying')").first
+                            if cont and cont.is_visible(timeout=1500):
+                                try:
+                                    with self.browser_context.expect_page(timeout=8000) as new_p:
+                                        cont.click(timeout=2000)
+                                    ext_page = new_p.value
+                                except Exception:
+                                    pass
 
                         if not ext_page:
                             after_pages = [p for p in self.browser_context.pages if p not in before_pages]
                             if after_pages:
                                 ext_page = after_pages[-1]
+                            elif "linkedin.com/jobs" not in (self.page.url or "").lower():
+                                ext_page = self.page
+                                same_tab_redirect = True
 
                         if ext_page:
                             submitted_ext, ext_status = ExternalATSApplier.apply_on_page(
@@ -1166,7 +1173,13 @@ class JobApplier:
                             if jid != "unknown":
                                 self.session_skipped_ids.add(str(jid))
                     finally:
-                        if ext_page and ext_page != self.page and not ext_page.is_closed():
+                        if same_tab_redirect:
+                            try:
+                                self.page.goto(search_url, timeout=30000, wait_until="domcontentloaded")
+                                time.sleep(2)
+                            except Exception:
+                                pass
+                        elif ext_page and ext_page != self.page and not ext_page.is_closed():
                             try:
                                 ext_page.close()
                             except Exception:

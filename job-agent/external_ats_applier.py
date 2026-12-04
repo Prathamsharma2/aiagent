@@ -174,7 +174,8 @@ class ExternalATSApplier:
                 btn = page.query_selector(sel)
                 if btn and btn.is_visible():
                     txt = (btn.inner_text() or "").strip()
-                    if FreeGuard.check_text_for_paid(txt):
+                    is_paid_btn, _ = FreeGuard.check_text_for_paid(txt)
+                    if is_paid_btn:
                         continue
                     btn.click(timeout=3000)
                     time.sleep(2.0)
@@ -186,6 +187,27 @@ class ExternalATSApplier:
                         return
             except Exception:
                 pass
+
+    @staticmethod
+    def _resolve_target_scope(page):
+        """Returns the embedded ATS Frame (e.g. #grnhse_iframe) if present, else main page."""
+        try:
+            if ExternalATSApplier._has_application_form(page):
+                return page
+            for fr in page.frames:
+                if fr == page.main_frame:
+                    continue
+                f_url = (fr.url or "").lower()
+                if any(k in f_url for k in ["recaptcha", "hcaptcha", "turnstile", "doubleclick", "googletagmanager"]):
+                    continue
+                try:
+                    if ExternalATSApplier._has_application_form(fr):
+                        return fr
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return page
 
     @staticmethod
     def _upload_resume(page, resume_path: str) -> bool:
@@ -297,7 +319,31 @@ class ExternalATSApplier:
             except Exception:
                 pass
 
-        # 3. Radio groups
+        # 2b. Custom React-Select / ARIA combobox / listbox dropdowns
+        combos = page.query_selector_all(
+            "input[role='combobox'], button[aria-haspopup='listbox'], "
+            "div[role='combobox'], div[role='listbox'], .select__control"
+        )
+        for combo in combos:
+            try:
+                if not combo.is_visible():
+                    continue
+                ctx = ExternalATSApplier._get_label_for_element(page, combo)
+                if "search" in ctx.lower():
+                    continue
+                combo.scroll_into_view_if_needed()
+                combo.click(timeout=2000)
+                time.sleep(0.5)
+                opt_els = [o for o in page.query_selector_all("[role='option'], .select__option") if o.is_visible()]
+                if opt_els:
+                    opt_texts = [(o.inner_text() or "").strip() for o in opt_els]
+                    best_idx = QuestionAnswerer.choose_best_option(ctx, opt_texts, job_context=job_context, platform="External ATS")
+                    opt_els[best_idx].click()
+                    time.sleep(0.3)
+            except Exception:
+                pass
+
+        # 3. Radio groups (standard <input type='radio'> + ARIA [role='radiogroup'])
         seen_radio_names = set()
         for r in page.query_selector_all("input[type='radio']"):
             try:
@@ -325,6 +371,23 @@ class ExternalATSApplier:
                     group[best_idx].click(force=True)
                 except Exception:
                     pass
+            except Exception:
+                pass
+
+        # 3b. ARIA radiogroups (Google Forms / Ashby / modern React ATS)
+        for rg in page.query_selector_all("[role='radiogroup']"):
+            try:
+                if not rg.is_visible():
+                    continue
+                r_opts = [o for o in rg.query_selector_all("[role='radio']") if o.is_visible()]
+                if not r_opts:
+                    continue
+                if any((o.get_attribute("aria-checked") or "").lower() == "true" for o in r_opts):
+                    continue
+                q_ctx = ExternalATSApplier._get_label_for_element(page, rg)
+                labels = [(o.get_attribute("aria-label") or o.inner_text() or "").strip() for o in r_opts]
+                best_idx = QuestionAnswerer.choose_best_option(q_ctx, labels, job_context=job_context, platform="External ATS")
+                r_opts[best_idx].click()
             except Exception:
                 pass
 
@@ -363,9 +426,9 @@ class ExternalATSApplier:
             print(f"    🌐 External portal opened: {domain}")
 
             # 1. FreeGuard check
-            paid_hit = FreeGuard.check_page_for_paid(page)
-            if paid_hit:
-                print(f"    🛑 [FREE GUARD] Paid item detected ({paid_hit}). Closing external tab.")
+            is_paid, paid_reason = FreeGuard.check_page_for_paid(page)
+            if is_paid:
+                print(f"    🛑 [FREE GUARD] Paid item detected ({paid_reason}). Closing external tab.")
                 return False, "blocked_paid"
 
             # 2. CAPTCHA guard
@@ -378,27 +441,29 @@ class ExternalATSApplier:
                 print(f"    ⏭️ Account/Login wall on {domain} — skipping cleanly.")
                 return False, "skipped_login_wall"
 
-            # 4. Click "Apply for this job" if currently viewing ATS JD landing page
-            ExternalATSApplier._reveal_form_if_needed(page)
+            # 4. Resolve main page or embedded ATS iframe (e.g. #grnhse_iframe) and reveal form
+            scope = ExternalATSApplier._resolve_target_scope(page)
+            ExternalATSApplier._reveal_form_if_needed(scope)
+            scope = ExternalATSApplier._resolve_target_scope(page)
 
             if ExternalATSApplier._has_captcha(page):
                 print("    ⏭️ CAPTCHA appeared after clicking Apply — skipping cleanly.")
                 return False, "skipped_captcha"
 
-            if ExternalATSApplier._needs_login_or_account(page):
+            if ExternalATSApplier._needs_login_or_account(page) or ExternalATSApplier._needs_login_or_account(scope):
                 print(f"    ⏭️ Login required after clicking Apply on {domain} — skipping cleanly.")
                 return False, "skipped_login_wall"
 
-            if not ExternalATSApplier._has_application_form(page):
+            if not ExternalATSApplier._has_application_form(scope):
                 print(f"    ⏭️ No direct unauthenticated application form detected on {domain} — skipping.")
                 return False, "skipped_no_form"
 
             # 5. Upload locked resume first, then fill form fields
-            uploaded = ExternalATSApplier._upload_resume(page, resume_path)
+            uploaded = ExternalATSApplier._upload_resume(scope, resume_path)
             if uploaded:
                 print(f"    📎 Uploaded resume: {os.path.basename(resume_path)}")
 
-            ExternalATSApplier._fill_form(page, job_title, company_name, job_desc, user_data)
+            ExternalATSApplier._fill_form(scope, job_title, company_name, job_desc, user_data)
 
             # 6. Locate & click final Submit button
             submit_selectors = [
@@ -411,14 +476,16 @@ class ExternalATSApplier:
                 "button:has-text('Complete application')",
                 "button:has-text('Apply Now')",
                 "button[type='submit']",
+                "[role='button']:has-text('Submit')",
             ]
             submit_btn = None
             for sel in submit_selectors:
                 try:
-                    cand = page.query_selector(sel)
+                    cand = scope.query_selector(sel)
                     if cand and cand.is_visible() and cand.is_enabled():
                         btn_txt = (cand.inner_text() or cand.get_attribute("value") or "").strip()
-                        if FreeGuard.check_text_for_paid(btn_txt):
+                        is_paid_sub, _ = FreeGuard.check_text_for_paid(btn_txt)
+                        if is_paid_sub:
                             print(f"    🛑 [FREE GUARD] Blocked paid submit button: {btn_txt}")
                             return False, "blocked_paid"
                         if any(skip in btn_txt.lower() for skip in ["search", "sign in", "log in", "login", "subscribe", "pay"]):
@@ -444,8 +511,10 @@ class ExternalATSApplier:
             post_url = (page.url or "").lower()
             try:
                 body_low = (page.inner_text("body") or "").lower()
+                scope_low = (scope.inner_text("body") or "").lower() if scope != page else body_low
+                combined_low = f"{body_low} {scope_low}"
             except Exception:
-                body_low = ""
+                combined_low = ""
 
             confirm_phrases = [
                 "thank you",
@@ -455,14 +524,15 @@ class ExternalATSApplier:
                 "successfully submitted",
                 "we have received your application",
                 "thanks for applying",
+                "your response has been recorded",
                 "confirmation",
             ]
-            if any(p in body_low for p in confirm_phrases) or any(k in post_url for k in ["confirm", "thank", "submitted", "success"]):
+            if any(p in combined_low for p in confirm_phrases) or any(k in post_url for k in ["confirm", "thank", "submitted", "success"]):
                 print(f"    🎉 External ATS Application submitted successfully ({domain})!")
                 return True, "submitted_external"
 
             # If form disappeared completely and URL changed cleanly without error indicators
-            if post_url != pre_url.lower() and not ExternalATSApplier._has_application_form(page) and "error" not in body_low:
+            if post_url != pre_url.lower() and not ExternalATSApplier._has_application_form(scope) and "error" not in combined_low:
                 print(f"    🎉 External ATS Application completed ({domain})!")
                 return True, "submitted_external"
 
