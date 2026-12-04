@@ -20,6 +20,7 @@ class JobApplier:
         self.owns_session = True
         self.lock_resume = lock_resume
         self.allow_external = allow_external
+        self.easy_apply_limit_reached = False
         self.cl_gen = cover_letter_gen or CoverLetterGenerator()
         self.resume_router = None if lock_resume else (resume_router or ResumeRouter())
 
@@ -447,6 +448,48 @@ class JobApplier:
         except Exception as e:
             print(f"  ⚠️ Error recovery attempt: {e}")
 
+    def _check_easy_apply_daily_limit(self) -> bool:
+        """
+        Detects if LinkedIn is showing a daily Easy Apply submission limit banner/modal.
+        Sets self.easy_apply_limit_reached = True so the orchestrator can immediately
+        switch to Non-Easy Apply (External ATS) jobs.
+        """
+        if self.easy_apply_limit_reached:
+            return True
+        limit_phrases = (
+            "easy apply application limit",
+            "daily application limit",
+            "application limit for today",
+            "limit for today",
+            "reached your daily",
+            "reached the daily",
+            "daily limit for easy apply",
+            "you've reached the easy apply",
+            "you have reached the easy apply",
+        )
+        try:
+            for sel in [
+                "div[role='dialog']",
+                ".artdeco-modal",
+                ".artdeco-toast-item",
+                ".artdeco-inline-feedback",
+                ".jobs-details__top-card",
+                ".jobs-s-apply",
+            ]:
+                for el in self.page.locator(sel).all()[:4]:
+                    try:
+                        if el.is_visible(timeout=100):
+                            txt = (el.inner_text() or "").lower()
+                            if any(p in txt for p in limit_phrases):
+                                self.easy_apply_limit_reached = True
+                                print("\n⚠️ [DAILY LIMIT DETECTED] LinkedIn Easy Apply limit reached for today! Switching to Non-Easy Apply jobs...")
+                                return True
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        return False
+
     def _fill_and_submit_modal(self, resume_path, user_data, job_context=None):
         """
         Fills through the multi-step form and clicks submit.
@@ -480,6 +523,7 @@ class JobApplier:
             time.sleep(0.5)
 
         if not modal_appeared:
+            self._check_easy_apply_daily_limit()
             return False
 
         previous_dialog_text = ""
@@ -488,6 +532,11 @@ class JobApplier:
         for step in range(15):
             self._close_messaging_overlays()
             time.sleep(0.5)
+
+            # Check for LinkedIn daily Easy Apply limit notice
+            if self._check_easy_apply_daily_limit():
+                self._dismiss_modal()
+                return False
 
             # Free Guard: Guarantee 100% free application
             is_paid, reason = FreeGuard.check_page_for_paid(self.page)
@@ -714,9 +763,10 @@ class JobApplier:
 
         return company_name, job_desc
 
-    def apply_all_on_search_page(self, search_url, resume_path, user_data=None, max_apply_per_page=15):
+    def apply_all_on_search_page(self, search_url, resume_path, user_data=None, max_apply_per_page=15, mode="both"):
         """
         Navigates to search results and iterates through all discovered job cards.
+        mode: 'both' | 'easy_only' | 'external_only'
         No unnecessary reloads during iteration.
         Returns the number of successfully submitted applications.
         """
@@ -763,7 +813,8 @@ class JobApplier:
                     job_entries.append({
                         "title": t,
                         "jid": jid,
-                        "link": c
+                        "link": c,
+                        "is_easy_card": ("easy apply" in full_text.lower()),
                     })
                 except:
                     pass
@@ -822,6 +873,9 @@ class JobApplier:
             if self.page.is_closed():
                 print("ℹ️ Browser tab was closed. Stopping current search page.")
                 break
+            if mode == "easy_only" and self.easy_apply_limit_reached:
+                print("⚠️ Daily Easy Apply limit reached — stopping Easy Apply scan cleanly to switch to External Apply.")
+                break
             if applied_count >= max_apply_per_page:
                 print(f"🎯 Target of {max_apply_per_page} applications reached on this page.")
                 break
@@ -829,6 +883,10 @@ class JobApplier:
             title = LinkedInPremiumTools.clean_job_title(entry.get("title", "Job Role"))
             jid = entry.get("jid", "unknown")
             link = entry.get("link")
+            eff_mode = "external_only" if (mode == "both" and self.easy_apply_limit_reached) else mode
+            if eff_mode == "external_only" and entry.get("is_easy_card"):
+                print(f"  ⏭️ Job #{idx+1}: '{title}' is Easy Apply — skipping in External ATS mode.")
+                continue
 
             try:
                 # 1. Quick pre-check before clicking: Already applied, handled, or irrelevant title?
@@ -929,63 +987,91 @@ class JobApplier:
                         self.mark_job_applied(jid, title)
                     continue
 
-                # 6. Locate Easy Apply button or anchor in the details pane
-                ea_btn = None
-                for _ in range(8):
-                    for sel in [
-                        "[aria-label*='Easy Apply to this job']",
-                        "a[aria-label*='Easy Apply']",
-                        "button[aria-label*='Easy Apply']",
-                        "a:has-text('Easy Apply'):not(#searchFilter_f_AL):not([aria-label*='filter'])",
-                        "button:has-text('Easy Apply'):not(#searchFilter_f_AL):not([aria-label*='filter'])",
-                        ".jobs-apply-button--top-card a",
-                        ".jobs-apply-button--top-card button",
-                        ".jobs-details__top-card a",
-                        ".jobs-details__top-card button",
-                        ".jobs-s-apply a",
-                        ".jobs-s-apply button",
-                        "a.jobs-apply-button",
-                        "button.jobs-apply-button",
-                        "div.jobs-apply-button--top-card button",
-                        "div.jobs-apply-button--top-card a",
-                    ]:
-                        try:
-                            loc = self.page.locator(sel).first
-                            if loc.is_visible(timeout=250):
-                                b_id = loc.get_attribute("id") or ""
-                                b_aria = (loc.get_attribute("aria-label") or "").lower()
-                                b_txt = (loc.inner_text() or "").lower()
-                                if "searchfilter" not in b_id.lower() and "filter" not in b_aria:
-                                    if "easy apply" in b_txt or "easy apply" in b_aria:
-                                        ea_btn = loc
-                                        break
-                        except:
-                            pass
-                    if ea_btn:
+                eff_mode = "external_only" if (mode == "both" and self.easy_apply_limit_reached) else mode
+
+                # Check right pane banner for daily Easy Apply limit before clicking
+                if self._check_easy_apply_daily_limit():
+                    if eff_mode == "easy_only":
                         break
-                    time.sleep(0.3)
+                    eff_mode = "external_only"
+
+                # 6. Locate Easy Apply button or anchor in the details pane (skip in external_only mode)
+                ea_btn = None
+                if eff_mode != "external_only":
+                    for _ in range(8):
+                        for sel in [
+                            "[aria-label*='Easy Apply to this job']",
+                            "a[aria-label*='Easy Apply']",
+                            "button[aria-label*='Easy Apply']",
+                            "a:has-text('Easy Apply'):not(#searchFilter_f_AL):not([aria-label*='filter'])",
+                            "button:has-text('Easy Apply'):not(#searchFilter_f_AL):not([aria-label*='filter'])",
+                            ".jobs-apply-button--top-card a",
+                            ".jobs-apply-button--top-card button",
+                            ".jobs-details__top-card a",
+                            ".jobs-details__top-card button",
+                            ".jobs-s-apply a",
+                            ".jobs-s-apply button",
+                            "a.jobs-apply-button",
+                            "button.jobs-apply-button",
+                            "div.jobs-apply-button--top-card button",
+                            "div.jobs-apply-button--top-card a",
+                        ]:
+                            try:
+                                loc = self.page.locator(sel).first
+                                if loc.is_visible(timeout=250):
+                                    b_id = loc.get_attribute("id") or ""
+                                    b_aria = (loc.get_attribute("aria-label") or "").lower()
+                                    b_txt = (loc.inner_text() or "").lower()
+                                    if "searchfilter" not in b_id.lower() and "filter" not in b_aria:
+                                        if "easy apply" in b_txt or "easy apply" in b_aria:
+                                            ea_btn = loc
+                                            break
+                            except:
+                                pass
+                        if ea_btn:
+                            break
+                        time.sleep(0.3)
+
+                # Check if job card is Easy Apply when running in external_only mode
+                if eff_mode == "external_only":
+                    try:
+                        has_ea_btn = self.page.locator(
+                            "[aria-label*='Easy Apply to this job'], .jobs-apply-button--top-card button:has-text('Easy Apply'), .jobs-s-apply button:has-text('Easy Apply')"
+                        ).first.is_visible(timeout=200)
+                        if has_ea_btn:
+                            print(f"  ⏭️ Job #{idx+1}: '{title}' (ID: {jid}) is Easy Apply — skipping in External ATS mode.")
+                            continue
+                    except Exception:
+                        pass
 
                 ext_btn = None
-                if not ea_btn and self.allow_external:
+                if not ea_btn and (eff_mode == "external_only" or (eff_mode == "both" and self.allow_external)):
                     for sel in [
-                        "a.jobs-apply-button:not([aria-label*='filter'])",
-                        "button.jobs-apply-button:not([aria-label*='filter'])",
+                        "a.jobs-apply-button:not([aria-label*='filter' i])",
+                        "button.jobs-apply-button:not([aria-label*='filter' i])",
+                        "a[data-control-name*='inapply']",
                         ".jobs-apply-button--top-card a",
                         ".jobs-apply-button--top-card button",
                         ".jobs-details__top-card a:has-text('Apply')",
                         ".jobs-details__top-card button:has-text('Apply')",
                         ".jobs-s-apply a:has-text('Apply')",
                         ".jobs-s-apply button:has-text('Apply')",
+                        "[componentkey*='apply'] a",
+                        "[componentkey*='apply'] button",
+                        "main button[aria-label*='Apply' i]:not([aria-label*='filter' i]):not([aria-label*='Easy Apply' i])",
+                        "main a[aria-label*='Apply' i]:not([aria-label*='filter' i]):not([aria-label*='Easy Apply' i])",
+                        "main button:has-text('Apply'):not(:has-text('Easy Apply')):not(:has-text('Applied')):not(:has-text('Save')):not(:has-text('Alert'))",
+                        "main a:has-text('Apply'):not(:has-text('Easy Apply')):not(:has-text('Applied'))",
                     ]:
                         try:
                             loc = self.page.locator(sel).first
                             if loc.is_visible(timeout=250):
                                 b_id = (loc.get_attribute("id") or "").lower()
                                 b_aria = (loc.get_attribute("aria-label") or "").lower()
-                                b_txt = (loc.inner_text() or "").lower()
-                                if "searchfilter" in b_id or "filter" in b_aria or "applied" in b_txt:
+                                b_txt = (loc.inner_text() or "").strip().lower()
+                                if any(bad in b_id or bad in b_aria or bad in b_txt for bad in ["searchfilter", "filter", "applied", "easy apply", "job alert", "save"]):
                                     continue
-                                if "apply" in b_txt or "apply" in b_aria:
+                                if b_txt == "apply" or b_txt.startswith("apply") or "apply" in b_aria:
                                     ext_btn = loc
                                     break
                         except Exception:
@@ -1097,6 +1183,12 @@ class JobApplier:
                     ea_btn.click(force=True)
                 time.sleep(1)
 
+                if self._check_easy_apply_daily_limit():
+                    self._dismiss_modal()
+                    if eff_mode == "easy_only":
+                        break
+                    continue
+
                 job_context = {
                     "title": title,
                     "company": company_name,
@@ -1115,6 +1207,10 @@ class JobApplier:
                     print("  😴 Resting for 4 seconds...")
                     time.sleep(4)
                 else:
+                    if self.easy_apply_limit_reached and eff_mode == "easy_only":
+                        self._dismiss_modal()
+                        self._ensure_all_modals_closed()
+                        break
                     print(f"  ⚠️ Form could not be auto-completed (custom questions). Discarding...")
                     self._dismiss_modal()
                     if jid != "unknown":

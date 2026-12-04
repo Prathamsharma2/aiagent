@@ -220,13 +220,21 @@ class QuestionAnswerer:
 
         phone_val = (user_data.get("phone") or "7988105180").strip()
 
-        # 1. Phone / Contact
+        # 1. Phone / Email / Candidate Name
         if any(w in q for w in ["phone", "mobile", "contact number", "cell", "telephone", "whatsapp"]):
             return phone_val
 
-        # 2. Email
         if "email" in q or "e-mail" in q:
             return user_data.get("email", "kkrpratham33@gmail.com")
+
+        if any(w in q for w in ["first name", "given name"]):
+            return user_data.get("first_name", "Pratham")
+        if any(w in q for w in ["last name", "family name", "surname"]):
+            return user_data.get("last_name", "Sharma")
+        if any(w in q for w in ["full name", "your name", "candidate name"]) and not any(
+            x in q for x in ["company", "employer", "university", "college", "school", "referrer", "manager"]
+        ):
+            return user_data.get("name", "Pratham Sharma")
 
         # 3. Salary / CTC / Compensation (CRITICAL: Check BEFORE cover letter / open-ended!)
         if any(w in q for w in ["salary", "ctc", "lpa", "package", "compensation", "remuneration", "pay", "stipend", "earnings"]):
@@ -290,13 +298,22 @@ class QuestionAnswerer:
         if cls.is_open_ended_question(q, is_textarea=is_textarea):
             return cls._generate_meaningful_answer(q_clean, job_title, company_name, job_desc, user_data)
 
-        # 7. Top Skills / Key Skills / Tech Stack listing questions
-        if any(w in q for w in ["key skills", "top skills", "technical skills", "tech stack", "skills do you have", "primary skills"]):
+        # 7. Top Skills / Key Skills / Tech Stack listing questions (check BEFORE numeric duration rules!)
+        has_duration_cue = cls._has_any_word(q, ["year", "years", "month", "months", "how long", "how many"])
+        if not has_duration_cue and any(w in q for w in [
+            "key skills", "top skills", "technical skills", "tech stack", "skills do you have", "primary skills",
+            "list the primary", "primary technologies", "tools, platforms", "tools and technologies",
+            "technologies you", "technologies have you", "which tools", "which technologies"
+        ]):
             matched = cls.extract_matching_skills(q_clean, job_title, job_desc)
             return ", ".join(matched)
 
         # 8. Location / Residence check BEFORE numeric skill duration check
-        if any(w in q for w in ["reside", "where do you live", "where are you located", "where do you stay", "based in", "based out", "living in", "hometown", "home town"]):
+        if any(w in q for w in [
+            "reside", "where do you live", "where are you located", "where do you stay",
+            "based in", "based out", "currently based", "presently based", "where are you based",
+            "living in", "hometown", "home town", "current residence"
+        ]):
             return user_data.get("address", "Haryana, India")
 
         # 9. Numeric / Skill / Experience duration fields (word-boundary matched!)
@@ -319,7 +336,7 @@ class QuestionAnswerer:
             return "0"
 
         exp_words = [
-            "year", "years", "experience", "exp", "scale", "rating", "score", "tenure", "duration",
+            "year", "years", "experience", "exp", "rating", "score", "tenure", "duration",
             "python", "react", "sql", "aws", "node", "node.js", "fastapi", "django",
             "java", "javascript", "typescript", "c++", "c#", "golang",
             "machine learning", "data science", "ml", "ai", "docker", "kubernetes",

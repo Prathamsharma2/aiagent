@@ -213,7 +213,7 @@ class ExternalATSApplier:
     @staticmethod
     def _fill_form(page, job_title: str, company_name: str, job_desc: str, user_data: dict):
         """Fills text inputs, textareas, native selects, checkboxes, and radios on the ATS form."""
-        job_context = f"{job_title} at {company_name}. {job_desc or ''}"
+        job_context = {"title": job_title, "company": company_name, "desc": job_desc or ""}
 
         # 1. Text / Email / Tel / URL / Number inputs & Textareas
         inputs = page.query_selector_all(
@@ -246,11 +246,11 @@ class ExternalATSApplier:
                 ans = QuestionAnswerer.answer_text_or_textarea(
                     ctx,
                     user_data,
-                    input_type=input_type,
+                    job_context=job_context,
+                    is_num=(input_type == "number"),
                     is_textarea=is_textarea,
-                    job_title=job_title,
-                    company_name=company_name,
-                    job_desc=job_desc,
+                    is_date=(input_type == "date"),
+                    platform="External ATS",
                 )
                 if ans is None:
                     continue

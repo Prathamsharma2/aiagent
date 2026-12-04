@@ -201,17 +201,19 @@ def run_agent():
                     print("🏆 Daily Goal Reached! Stopping combined loop.")
                     break
 
-                # Turn A: LinkedIn Tab (up to 3 jobs for this role)
+                # Turn A: LinkedIn Tab (switches automatically to Non-Easy Apply once Easy Apply daily limit hits)
                 try:
-                    li_jobs = searcher._build_linkedin_jobs(role, location="India", count=25)
+                    li_mode = "external_only" if applier.easy_apply_limit_reached else "easy_only"
+                    li_jobs = searcher._build_linkedin_jobs(role, location="India", count=25, easy_apply_only=(li_mode == "easy_only"))
                     if li_jobs:
-                        print(f"\n💼 [Tab 1 - LinkedIn] Hunting '{role}'...")
+                        print(f"\n💼 [Tab 1 - LinkedIn ({li_mode})] Hunting '{role}'...")
                         user_data["cover_letter"] = cl_gen.generate(role, "Company", li_jobs[0]["desc"])
                         added = applier.apply_all_on_search_page(
                             search_url=li_jobs[0]["url"],
                             resume_path=default_resume,
                             user_data=user_data,
-                            max_apply_per_page=3
+                            max_apply_per_page=3,
+                            mode=li_mode,
                         )
                         li_applied += added
                         total_applied += added
@@ -245,34 +247,64 @@ def run_agent():
                 pass
 
     # ==========================================
-    # SINGLE PLATFORM: LINKEDIN ONLY (Easy Apply + External ATS)
+    # SINGLE PLATFORM: LINKEDIN ONLY (Phase 1 Easy Apply -> Phase 2 External ATS)
     # ==========================================
     elif platform == "linkedin":
         print("\n" + "=" * 50)
-        print("💼 STARTING LINKEDIN HUNT (Easy Apply + External ATS)")
+        print("💼 STARTING LINKEDIN HUNT (Easy Apply first -> Auto External ATS)")
         print("=" * 50)
         applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=(track != "all"), allow_external=True)
-        # Prioritize fast Easy Apply first, then include non-Easy-Apply external company ATS jobs
         linkedin_easy = searcher.search_jobs_for_roles(all_target_roles[:6], location="India", count_per_role=25, platform="linkedin", easy_apply_only=True)
-        linkedin_ext = searcher.search_jobs_for_roles(all_target_roles[:4], location="India", count_per_role=25, platform="linkedin", easy_apply_only=False)
-        linkedin_jobs = linkedin_easy + linkedin_ext
+        linkedin_ext = searcher.search_jobs_for_roles(all_target_roles[:6], location="India", count_per_role=25, platform="linkedin", easy_apply_only=False)
+        easy_applied = 0
+        ext_applied = 0
         try:
-            for job in linkedin_jobs:
-                if total_applied >= 20:
+            # Phase 1: Easy Apply until daily limit is hit or batch cap (20) reached
+            for job in linkedin_easy:
+                if applier.easy_apply_limit_reached:
+                    print("\n⚠️ Easy Apply daily limit reached! Automatically switching to Non-Easy Apply (External ATS) jobs...")
+                    break
+                if easy_applied >= 20:
+                    print("\n✅ Easy Apply batch cap (20) reached! Automatically switching to Non-Easy Apply (External ATS) jobs...")
                     break
                 try:
                     user_data["cover_letter"] = cl_gen.generate(job['title'], "Company", job['desc'])
-                    print(f"\n⚡ [LinkedIn] Hunting: {job['title']}...")
+                    print(f"\n⚡ [LinkedIn Easy Apply] Hunting: {job['title']}...")
                     new_applied = applier.apply_all_on_search_page(
                         search_url=job['url'],
                         resume_path=default_resume,
                         user_data=user_data,
-                        max_apply_per_page=10
+                        max_apply_per_page=10,
+                        mode="easy_only",
                     )
+                    easy_applied += new_applied
                     li_applied += new_applied
                     total_applied += new_applied
                 except Exception as e:
-                    print(f"❌ Error in LinkedIn role loop: {e}")
+                    print(f"❌ Error in LinkedIn Easy Apply loop: {e}")
+
+            # Phase 2: Non-Easy Apply (External Company ATS)
+            print("\n" + "=" * 50)
+            print("🌐 PHASE 2: NON-EASY APPLY / EXTERNAL COMPANY ATS HUNT")
+            print("=" * 50)
+            for job in linkedin_ext:
+                if ext_applied >= 15:
+                    break
+                try:
+                    user_data["cover_letter"] = cl_gen.generate(job['title'], "Company", job['desc'])
+                    print(f"\n🌐 [LinkedIn External ATS] Hunting: {job['title']}...")
+                    new_applied = applier.apply_all_on_search_page(
+                        search_url=job['url'],
+                        resume_path=default_resume,
+                        user_data=user_data,
+                        max_apply_per_page=8,
+                        mode="external_only",
+                    )
+                    ext_applied += new_applied
+                    li_applied += new_applied
+                    total_applied += new_applied
+                except Exception as e:
+                    print(f"❌ Error in LinkedIn External ATS loop: {e}")
         finally:
             applier.stop_session()
 
