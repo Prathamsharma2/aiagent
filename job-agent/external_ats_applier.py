@@ -114,30 +114,47 @@ class ExternalATSApplier:
 
     @staticmethod
     def _get_label_for_element(page, el) -> str:
-        """Extracts human-readable label/question text for any form element."""
+        """Extracts real question/label text for any form element by inspecting ancestors & siblings."""
         try:
             txt = el.evaluate("""el => {
+                const noise = new Set(['write your answer', 'type here', 'enter your answer', 'select', 'choose', 'required', '*']);
+                const clean = s => (s || '').trim();
+                const isUseful = s => {
+                    const low = clean(s).toLowerCase();
+                    return low.length >= 2 && !noise.has(low) && !low.startsWith('write your answer');
+                };
                 const parts = [];
                 if (el.id) {
                     const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-                    if (lbl) parts.push(lbl.innerText);
+                    if (lbl && isUseful(lbl.innerText)) parts.push(clean(lbl.innerText));
                 }
                 const wrapLabel = el.closest('label');
-                if (wrapLabel) parts.push(wrapLabel.innerText);
-                const container = el.closest(
-                    '.field, .application-field, .form-group, .form-field, ' +
-                    '[class*="field"], [class*="question"], [data-field], li, tr, div[role="listitem"]'
-                );
-                if (container) {
-                    const q = container.querySelector('label, legend, .label, [class*="label"], [class*="title"], span, p');
-                    if (q) parts.push(q.innerText);
-                    if (!parts.length) parts.push((container.innerText || '').split('\\n')[0]);
+                if (wrapLabel && isUseful(wrapLabel.innerText)) parts.push(clean(wrapLabel.innerText));
+
+                // Walk up to 5 ancestor containers to find question text above <textarea> / custom widgets
+                let cur = el.parentElement;
+                for (let depth = 0; depth < 5 && cur; depth++) {
+                    if (cur.previousElementSibling) {
+                        const prevTxt = clean(cur.previousElementSibling.innerText).split('\\n')[0];
+                        if (prevTxt.length >= 4 && isUseful(prevTxt)) parts.push(prevTxt);
+                    }
+                    const qs = cur.querySelectorAll('label, legend, h1, h2, h3, h4, p, [class*="label"], [class*="title"], [class*="question"], [class*="prompt"]');
+                    for (const q of qs) {
+                        if (q.contains(el)) continue;
+                        const qt = clean(q.innerText).split('\\n')[0];
+                        if (qt.length >= 3 && isUseful(qt)) {
+                            parts.push(qt);
+                            break;
+                        }
+                    }
+                    if (parts.some(p => p.length >= 12)) break;
+                    cur = cur.parentElement;
                 }
-                if (el.getAttribute('aria-label')) parts.push(el.getAttribute('aria-label'));
-                if (el.getAttribute('placeholder')) parts.push(el.getAttribute('placeholder'));
-                if (el.name) parts.push(el.name.replace(/[_\\[\\]-]+/g, ' '));
-                if (el.id) parts.push(el.id.replace(/[_-]+/g, ' '));
-                return parts.map(s => (s || '').trim()).filter(Boolean).join(' | ');
+                if (el.getAttribute('aria-label') && isUseful(el.getAttribute('aria-label'))) parts.push(clean(el.getAttribute('aria-label')));
+                if (el.getAttribute('placeholder') && isUseful(el.getAttribute('placeholder'))) parts.push(clean(el.getAttribute('placeholder')));
+                if (el.name) parts.push(clean(el.name.replace(/[_\\[\\]-]+/g, ' ')));
+                if (el.id) parts.push(clean(el.id.replace(/[_-]+/g, ' ')));
+                return Array.from(new Set(parts.filter(Boolean))).join(' | ');
             }""")
             return (txt or "").strip()
         except Exception:
@@ -277,10 +294,49 @@ class ExternalATSApplier:
 
     @staticmethod
     def _fill_form(page, job_title: str, company_name: str, job_desc: str, user_data: dict):
-        """Fills text inputs, textareas, native selects, checkboxes, and radios on the ATS form."""
+        """Fills country flags, selects, text/tel inputs, textareas, comboboxes, checkboxes, and radios."""
         job_context = {"title": job_title, "company": company_name, "desc": job_desc or ""}
 
-        # 1. Text / Email / Tel / URL / Number inputs & Textareas
+        # 0a. International Telephone Input (.iti__selected-flag) -> set India (+91) BEFORE phone entry
+        for flag_sel in [".iti__selected-flag", ".selected-flag", "[class*='iti__flag-container'] button"]:
+            try:
+                fl = page.query_selector(flag_sel)
+                if fl and fl.is_visible():
+                    fl_title = ((fl.get_attribute("title") or "") + " " + (fl.inner_text() or "")).lower()
+                    if "india" not in fl_title and "+91" not in fl_title:
+                        fl.click(timeout=1500)
+                        time.sleep(0.4)
+                        in_opt = page.query_selector("li[data-country-code='in'], li[data-dial-code='91'], li:has-text('India (+91)')")
+                        if in_opt and in_opt.is_visible():
+                            in_opt.click(timeout=1500)
+                            time.sleep(0.3)
+                        else:
+                            page.keyboard.press("Escape")
+                    break
+            except Exception:
+                pass
+
+        # 0b. Native <select> dropdowns FIRST (so country code <select> changes happen before <input type='tel'> fill)
+        for sel_el in page.query_selector_all("select"):
+            try:
+                if not sel_el.is_visible() or sel_el.is_disabled():
+                    continue
+                ctx = ExternalATSApplier._get_label_for_element(page, sel_el)
+                opt_els = sel_el.query_selector_all("option")
+                opt_texts = [(o.inner_text() or "").strip() for o in opt_els]
+                valid_pairs = [
+                    (i, t) for i, t in enumerate(opt_texts)
+                    if t and not any(ph in t.lower() for ph in ["select", "choose", "please ", "--"])
+                ]
+                if not valid_pairs:
+                    continue
+                best_rel = QuestionAnswerer.choose_best_option(ctx, [t for _, t in valid_pairs], job_context=job_context)
+                best_idx = valid_pairs[best_rel][0]
+                sel_el.select_option(index=best_idx)
+            except Exception:
+                pass
+
+        # 1. Text / Email / Tel / URL / Number inputs & Textareas (and Eightfold placeholder='Select' inputs)
         inputs = page.query_selector_all(
             "input[type='text'], input[type='email'], input[type='tel'], "
             "input[type='url'], input[type='number'], input:not([type]), textarea"
@@ -295,6 +351,7 @@ class ExternalATSApplier:
                 role = (inp.get_attribute("role") or "").lower()
                 if role == "combobox":
                     continue
+                ph_low = (inp.get_attribute("placeholder") or "").strip().lower()
                 aria_auto = (inp.get_attribute("aria-autocomplete") or "").lower()
                 ctx = ExternalATSApplier._get_label_for_element(page, inp)
                 ctx_low = ctx.lower()
@@ -303,8 +360,26 @@ class ExternalATSApplier:
                 is_textarea = inp.evaluate("el => el.tagName === 'TEXTAREA'")
                 input_type = (inp.get_attribute("type") or "text").lower()
 
-                # Never overwrite a file path or hidden token; skip already-good long textarea values
                 cur_val = (inp.input_value() or "").strip()
+
+                # Handle Eightfold/React custom dropdown <input placeholder="Select"> (e.g. Salutation)
+                if not is_textarea and not cur_val and ph_low == "select":
+                    try:
+                        inp.scroll_into_view_if_needed()
+                        inp.click(timeout=1500)
+                        time.sleep(0.4)
+                        opts = [o for o in page.query_selector_all("[role='option'], [class*='menu'] [class*='option'], ul[role='listbox'] li") if o.is_visible()]
+                        if opts:
+                            o_txts = [(o.inner_text() or "").strip() for o in opts]
+                            best_i = QuestionAnswerer.choose_best_option(ctx, o_txts, job_context=job_context, platform="External ATS")
+                            opts[best_i].click(timeout=1500)
+                            time.sleep(0.2)
+                            continue
+                        page.keyboard.press("Escape")
+                    except Exception:
+                        pass
+
+                # Never overwrite already-good long textarea values
                 if is_textarea and len(cur_val) > 25:
                     continue
 
@@ -322,11 +397,11 @@ class ExternalATSApplier:
                         is_date=(input_type == "date"),
                         platform="External ATS",
                     )
-                if ans is None:
+                if not ans:
                     continue
 
-                # Overwrite empty fields, or auto-parsed name/email/company/grad-year/experience fields if wrong
-                should_fill = not cur_val
+                # Overwrite empty/incomplete (+91 only) fields, or auto-parsed core fields if inaccurate
+                should_fill = (not cur_val) or (input_type == "tel" and len(cur_val) <= 4)
                 if cur_val and any(k in ctx_low for k in [
                     "email", "phone", "mobile", "first name", "last name", "full name",
                     "linkedin", "github", "company", "employer", "graduation", "salary", "ctc", "notice"
@@ -344,26 +419,6 @@ class ExternalATSApplier:
                             opt.click()
                         continue
                     inp.fill(str(ans))
-            except Exception:
-                pass
-
-        # 2. Native <select> dropdowns
-        for sel_el in page.query_selector_all("select"):
-            try:
-                if not sel_el.is_visible() or sel_el.is_disabled():
-                    continue
-                ctx = ExternalATSApplier._get_label_for_element(page, sel_el)
-                opt_els = sel_el.query_selector_all("option")
-                opt_texts = [(o.inner_text() or "").strip() for o in opt_els]
-                valid_pairs = [
-                    (i, t) for i, t in enumerate(opt_texts)
-                    if t and not any(ph in t.lower() for ph in ["select", "choose", "please ", "--"])
-                ]
-                if not valid_pairs:
-                    continue
-                best_rel = QuestionAnswerer.choose_best_option(ctx, [t for _, t in valid_pairs], job_context=job_context)
-                best_idx = valid_pairs[best_rel][0]
-                sel_el.select_option(index=best_idx)
             except Exception:
                 pass
 

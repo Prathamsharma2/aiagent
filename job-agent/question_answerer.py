@@ -227,6 +227,8 @@ class QuestionAnswerer:
         if "email" in q or "e-mail" in q:
             return user_data.get("email", "kkrpratham33@gmail.com")
 
+        if any(w in q for w in ["middle name", "middlename"]):
+            return ""
         if any(w in q for w in ["first name", "given name"]):
             return user_data.get("first_name", "Pratham")
         if any(w in q for w in ["last name", "family name", "surname"]):
@@ -290,7 +292,10 @@ class QuestionAnswerer:
         if any(w in q for w in [
             "other offer", "another offer", "hold any offer", "holding any offer",
             "visa sponsorship", "require sponsorship", "need sponsorship",
-            "currently serving notice", "serving notice"
+            "currently serving notice", "serving notice",
+            "convict", "felony", "criminal", "conflict of interest", "non-compete", "noncompete",
+            "previously worked", "former employee", "worked for ", "worked with us", "relative",
+            "family member", "government official", "accommodation", "hispanic", "latino"
         ]):
             return "No"
 
@@ -433,17 +438,23 @@ class QuestionAnswerer:
         if any(w in q for w in ["certification", "certifications", "certificate"]):
             return "Oracle Certified Generative AI Professional (OCI 2025), TATA GenAI Data Analytics, TATA Data Visualisation, Deloitte Data Analytics, JPMorgan Chase Software Engineering, LinkedIn Learning Career Skills in Data Analytics."
 
-        # 14. Smart Fallback for ANY unforeseen custom question
+        # 14. Smart Fallback for ANY unforeseen custom question (NEVER dump essays into short text inputs!)
         if is_num:
             return "1"
         if is_textarea:
             return cls._generate_meaningful_answer(q_clean, job_title, company_name, job_desc, user_data)
+        negative_yn_cues = [
+            "convict", "felony", "criminal", "conflict of interest", "non-compete", "noncompete",
+            "previously worked", "former employee", "worked for ", "worked with us", "relative",
+            "family member", "government official", "accommodation", "hispanic", "latino"
+        ]
         if any(q.startswith(w) or f" {w} " in q for w in ["do you", "are you", "have you", "can you", "will you", "would you", "is it"]):
+            if any(neg in q for neg in negative_yn_cues):
+                return "No"
             return "Yes"
-        # Short text question with unfamiliar wording -> try intelligent job-context response
-        if "?" in q_clean or len(q_clean.split()) >= 5:
+        if "?" in q_clean and len(q_clean.split()) >= 6:
             return cls._generate_meaningful_answer(q_clean, job_title, company_name, job_desc, user_data)
-        return "Yes"
+        return ""
 
     @classmethod
     def _generate_meaningful_answer(cls, question_text: str, job_title: str, company_name: str, job_desc: str, user_data: dict) -> str:
@@ -623,10 +634,15 @@ class QuestionAnswerer:
                 if not _is_placeholder(o) and (o == "no" or o.startswith("no ") or o.startswith("no,") or "do not" in o or "not require" in o):
                     return i
 
-        # 3. Other Job Offers / Serving Notice / Hispanic -> Prefer "No"
-        if any(w in q for w in ["other offer", "another offer", "hold any offer", "currently serving", "hispanic", "latino"]):
+        # 3. Negative-intent Yes/No questions -> Prefer "No"
+        if any(w in q for w in [
+            "other offer", "another offer", "hold any offer", "currently serving",
+            "hispanic", "latino", "convict", "felony", "criminal", "conflict of interest",
+            "non-compete", "noncompete", "previously worked", "former employee",
+            "relative", "family member", "government official", "accommodation"
+        ]):
             for i, o in enumerate(opts_lower):
-                if not _is_placeholder(o) and (o == "no" or o.startswith("no ") or "not hispanic" in o or "not " in o):
+                if not _is_placeholder(o) and (o == "no" or o.startswith("no ") or "not hispanic" in o or "do not" in o or "not " in o):
                     return i
 
         # 4. Disability / Veteran / Diversity -> Prefer "Decline" / "Prefer not" / "Not a veteran" / "No"
