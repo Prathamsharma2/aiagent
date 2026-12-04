@@ -377,6 +377,12 @@ class QuestionAnswerer:
             return "Yes"
         if any(w in q for w in ["country", "nation"]):
             return user_data.get("country", "India")
+        if any(w in q for w in ["salutation", "prefix", "honorific"]):
+            return "Mr."
+        if "pronoun" in q:
+            return "He/Him"
+        if "gender" in q:
+            return "Male"
         if "nationality" in q:
             return "Indian"
         if "state" in q or "province" in q:
@@ -591,7 +597,18 @@ class QuestionAnswerer:
                 if any(d in o for d in ["decline", "prefer not", "wish not", "don't wish", "do not wish", "no"]):
                     return i
 
-        # 5. Gender -> Prefer Male or Prefer not to say
+        # 5. Gender, Salutation / Prefix (Mr.), & Pronouns
+        norm_opts = [re.sub(r'[^a-z]', '', o) for o in opts_lower]
+        if any(n in ("mr", "mrs", "ms", "miss", "mister") for n in norm_opts) or any(
+            w in q for w in ["salutation", "prefix", "honorific"]
+        ):
+            for i, n in enumerate(norm_opts):
+                if n in ("mr", "mister"):
+                    return i
+        if "pronoun" in q or any("he/him" in o or "she/her" in o for o in opts_lower):
+            for i, o in enumerate(opts_lower):
+                if "he/him" in o or o == "he" or o.startswith("he/"):
+                    return i
         if "gender" in q:
             for kw in ["male", "prefer not", "decline"]:
                 for i, o in enumerate(opts_lower):
