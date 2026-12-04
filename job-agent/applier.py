@@ -4,6 +4,7 @@ import time
 import os
 import re
 import json
+import urllib.parse
 from cover_letter import CoverLetterGenerator
 from resume_router import ResumeRouter
 from free_guard import FreeGuard
@@ -1120,36 +1121,61 @@ class JobApplier:
                 # Non-Easy Apply -> External Company ATS Flow
                 if not ea_btn and ext_btn:
                     print(f"  🌐 Job #{idx+1}: '{title}' (ID: {jid}) - Opening External Company Apply...")
+                    # Extract direct destination URL from LinkedIn /safety/go/?url=... when present
+                    direct_url = ""
+                    try:
+                        raw_href = ext_btn.get_attribute("href") or ""
+                        if raw_href:
+                            if "url=" in raw_href:
+                                qs = urllib.parse.parse_qs(urllib.parse.urlparse(raw_href).query)
+                                if qs.get("url"):
+                                    direct_url = qs["url"][0]
+                            elif raw_href.startswith("http") and "linkedin.com" not in raw_href.lower():
+                                direct_url = raw_href
+                    except Exception:
+                        direct_url = ""
+
+                    if direct_url and any(dom in direct_url.lower() for dom in ExternalATSApplier.SKIP_DOMAINS):
+                        dom = urllib.parse.urlparse(direct_url).netloc or direct_url
+                        print(f"    ⏭️ Skipping Workday/Enterprise login portal ({dom}) without opening tab.")
+                        if jid != "unknown":
+                            self.session_skipped_ids.add(str(jid))
+                        continue
+
                     before_pages = set(self.browser_context.pages)
                     ext_page = None
                     same_tab_redirect = False
                     try:
-                        try:
-                            with self.browser_context.expect_page(timeout=8000) as new_p:
-                                try:
-                                    ext_btn.scroll_into_view_if_needed(timeout=1000)
-                                    ext_btn.click(timeout=2000)
-                                except Exception:
-                                    ext_btn.click(force=True)
-                            ext_page = new_p.value
-                        except Exception:
-                            # LinkedIn sometimes shows an interstitial "Before you continue" dialog
-                            cont = self.page.locator("div[role='dialog'] button:has-text('Continue'), div[role='dialog'] a:has-text('Continue'), button:has-text('Continue applying')").first
-                            if cont and cont.is_visible(timeout=1500):
-                                try:
-                                    with self.browser_context.expect_page(timeout=8000) as new_p:
-                                        cont.click(timeout=2000)
-                                    ext_page = new_p.value
-                                except Exception:
-                                    pass
+                        if direct_url:
+                            ext_page = self.browser_context.new_page()
+                            ext_page.goto(direct_url, wait_until="domcontentloaded", timeout=25000)
+                        else:
+                            try:
+                                with self.browser_context.expect_page(timeout=8000) as new_p:
+                                    try:
+                                        ext_btn.scroll_into_view_if_needed(timeout=1000)
+                                        ext_btn.click(timeout=2000)
+                                    except Exception:
+                                        ext_btn.click(force=True)
+                                ext_page = new_p.value
+                            except Exception:
+                                # LinkedIn sometimes shows an interstitial "Before you continue" dialog
+                                cont = self.page.locator("div[role='dialog'] button:has-text('Continue'), div[role='dialog'] a:has-text('Continue'), button:has-text('Continue applying')").first
+                                if cont and cont.is_visible(timeout=1500):
+                                    try:
+                                        with self.browser_context.expect_page(timeout=8000) as new_p:
+                                            cont.click(timeout=2000)
+                                        ext_page = new_p.value
+                                    except Exception:
+                                        pass
 
-                        if not ext_page:
-                            after_pages = [p for p in self.browser_context.pages if p not in before_pages]
-                            if after_pages:
-                                ext_page = after_pages[-1]
-                            elif "linkedin.com/jobs" not in (self.page.url or "").lower():
-                                ext_page = self.page
-                                same_tab_redirect = True
+                            if not ext_page:
+                                after_pages = [p for p in self.browser_context.pages if p not in before_pages]
+                                if after_pages:
+                                    ext_page = after_pages[-1]
+                                elif "linkedin.com/jobs" not in (self.page.url or "").lower():
+                                    ext_page = self.page
+                                    same_tab_redirect = True
 
                         if ext_page:
                             submitted_ext, ext_status = ExternalATSApplier.apply_on_page(

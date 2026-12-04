@@ -58,7 +58,8 @@ class ExternalATSApplier:
                 "iframe[src*='recaptcha'], iframe[src*='hcaptcha'], "
                 "iframe[src*='turnstile'], iframe[title*='reCAPTCHA'], "
                 "iframe[title*='hCaptcha'], .g-recaptcha, .h-captcha, "
-                ".cf-turnstile, #cf-challenge-running"
+                ".cf-turnstile, #cf-challenge-running, "
+                "input[name*='captcha' i], input[id*='captcha' i], input[placeholder*='captcha' i]"
             )
             for el in page.query_selector_all(captcha_sel):
                 try:
@@ -135,28 +136,54 @@ class ExternalATSApplier:
             return ""
 
     @staticmethod
+    def _dismiss_cookie_banner(page):
+        """Dismisses benign cookie consent overlays so ATS buttons/forms become clickable."""
+        for sel in [
+            "button:has-text('Accept all cookies')",
+            "button:has-text('Accept all')",
+            "button:has-text('Decline all non-necessary cookies')",
+            "button:has-text('Reject all')",
+            "button:has-text('Got it')",
+            "button:has-text('I agree')",
+        ]:
+            try:
+                btn = page.query_selector(sel)
+                if btn and btn.is_visible():
+                    txt = (btn.inner_text() or "").strip()
+                    is_paid_c, _ = FreeGuard.check_text_for_paid(txt)
+                    if not is_paid_c:
+                        btn.click(timeout=1500)
+                        time.sleep(0.5)
+                        return
+            except Exception:
+                pass
+
+    @staticmethod
     def _has_application_form(page) -> bool:
-        """Checks whether an actual job application form is currently rendered."""
+        """Checks whether an actual job application form (not just a quick dropzone button) is rendered."""
         try:
-            file_inputs = page.query_selector_all("input[type='file']")
-            if file_inputs:
-                return True
             visible_fields = 0
             for el in page.query_selector_all("input[type='text'], input[type='email'], input[type='tel'], input:not([type])"):
                 try:
                     if el.is_visible():
                         lbl = ExternalATSApplier._get_label_for_element(page, el).lower()
-                        if any(k in lbl for k in ["name", "email", "phone", "mobile", "linkedin", "resume"]):
+                        if any(k in lbl for k in ["name", "email", "phone", "mobile", "linkedin", "resume", "first", "last"]):
                             visible_fields += 1
                 except Exception:
                     pass
-            return visible_fields >= 2
+            if visible_fields >= 2:
+                return True
+            # Require either >=1 visible text/email input alongside a file input, or an explicit #application_form
+            file_inputs = page.query_selector_all("input[type='file']")
+            if file_inputs and (visible_fields >= 1 or page.query_selector("form#application_form, form.application-form")):
+                return True
+            return False
         except Exception:
             return False
 
     @staticmethod
     def _reveal_form_if_needed(page):
-        """On ATS landing pages (Lever/Ashby/Workable/SmartRecruiters), clicks 'Apply for this job'."""
+        """On ATS landing pages (Lever/Ashby/Workable/Teamtailor/SmartRecruiters), clicks 'Apply for this job'."""
         if ExternalATSApplier._has_application_form(page):
             return
         apply_selectors = [
@@ -164,6 +191,8 @@ class ExternalATSApplier:
             "button:has-text('Apply for this job')",
             "a:has-text('Apply Now')",
             "button:has-text('Apply Now')",
+            "a:has-text('Apply now')",
+            "button:has-text('Apply now')",
             "a:has-text('Apply for this position')",
             "button:has-text('I\\'m interested')",
             "a:has-text('I\\'m interested')",
@@ -177,8 +206,9 @@ class ExternalATSApplier:
                     is_paid_btn, _ = FreeGuard.check_text_for_paid(txt)
                     if is_paid_btn:
                         continue
+                    btn.scroll_into_view_if_needed()
                     btn.click(timeout=3000)
-                    time.sleep(2.0)
+                    time.sleep(2.5)
                     try:
                         page.wait_for_load_state("domcontentloaded", timeout=5000)
                     except Exception:
@@ -415,6 +445,12 @@ class ExternalATSApplier:
         Returns (success: bool, status_reason: str).
         """
         try:
+            # Wait for redirects away from about:blank or LinkedIn /safety/go
+            for _ in range(10):
+                cur_u = (page.url or "").lower()
+                if cur_u and cur_u != "about:blank" and "linkedin.com/safety" not in cur_u and "linkedin.com/redir" not in cur_u:
+                    break
+                time.sleep(0.6)
             try:
                 page.wait_for_load_state("domcontentloaded", timeout=10000)
             except Exception:
@@ -422,6 +458,11 @@ class ExternalATSApplier:
             time.sleep(2.0)
 
             url = page.url or ""
+            if not url or url == "about:blank":
+                for fr in page.frames:
+                    if fr.url and fr.url != "about:blank":
+                        url = fr.url
+                        break
             domain = urllib.parse.urlparse(url).netloc or url
             print(f"    🌐 External portal opened: {domain}")
 
@@ -430,6 +471,8 @@ class ExternalATSApplier:
             if is_paid:
                 print(f"    🛑 [FREE GUARD] Paid item detected ({paid_reason}). Closing external tab.")
                 return False, "blocked_paid"
+
+            ExternalATSApplier._dismiss_cookie_banner(page)
 
             # 2. CAPTCHA guard
             if ExternalATSApplier._has_captcha(page):
@@ -446,8 +489,8 @@ class ExternalATSApplier:
             ExternalATSApplier._reveal_form_if_needed(scope)
             scope = ExternalATSApplier._resolve_target_scope(page)
 
-            if ExternalATSApplier._has_captcha(page):
-                print("    ⏭️ CAPTCHA appeared after clicking Apply — skipping cleanly.")
+            if ExternalATSApplier._has_captcha(page) or ExternalATSApplier._has_captcha(scope):
+                print("    ⏭️ CAPTCHA present on external portal — skipping cleanly without bypassing.")
                 return False, "skipped_captcha"
 
             if ExternalATSApplier._needs_login_or_account(page) or ExternalATSApplier._needs_login_or_account(scope):
@@ -474,6 +517,10 @@ class ExternalATSApplier:
                 "button:has-text('Send application')",
                 "button:has-text('Send Application')",
                 "button:has-text('Complete application')",
+                "form button:has-text('Apply for this job')",
+                "form button:has-text('Apply Now')",
+                "form button:has-text('Apply now')",
+                "form button:has-text('Apply')",
                 "button:has-text('Apply Now')",
                 "button[type='submit']",
                 "[role='button']:has-text('Submit')",
