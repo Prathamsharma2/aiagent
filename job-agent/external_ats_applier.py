@@ -145,7 +145,7 @@ class ExternalATSApplier:
 
     @staticmethod
     def _dismiss_cookie_banner(page):
-        """Dismisses benign cookie consent overlays so ATS buttons/forms become clickable."""
+        """Dismisses benign cookie/privacy consent overlays so ATS buttons/forms become clickable."""
         for sel in [
             "button:has-text('Accept all cookies')",
             "button:has-text('Accept all')",
@@ -153,6 +153,11 @@ class ExternalATSApplier:
             "button:has-text('Reject all')",
             "button:has-text('Got it')",
             "button:has-text('I agree')",
+            "div[role='dialog'][class*='privacy' i] button:has-text('OK')",
+            "div[role='dialog'][class*='privacy' i] button:has-text('Agree')",
+            "div[role='dialog'][class*='privacy' i] button:has-text('Accept')",
+            "[class*='privacyAgreement'] button:has-text('OK')",
+            "[class*='privacyAgreement'] button",
         ]:
             try:
                 btn = page.query_selector(sel)
@@ -605,9 +610,18 @@ class ExternalATSApplier:
                 return False, "skipped_no_submit"
 
             pre_url = page.url or ""
+            ExternalATSApplier._dismiss_cookie_banner(page)
             submit_btn.scroll_into_view_if_needed()
-            submit_btn.click(timeout=5000)
-            time.sleep(3.5)
+            try:
+                submit_btn.click(timeout=5000)
+            except Exception:
+                # Dismiss any freshly opened privacy agreement dialog and retry submit once
+                ExternalATSApplier._dismiss_cookie_banner(page)
+                submit_btn.click(timeout=5000, force=True)
+            time.sleep(2.0)
+            # Accept any post-click privacy agreement confirmation popup if it opens
+            ExternalATSApplier._dismiss_cookie_banner(page)
+            time.sleep(2.5)
 
             if ExternalATSApplier._has_captcha(page):
                 print("    ⏭️ CAPTCHA triggered after submit — stopping cleanly without bypassing.")

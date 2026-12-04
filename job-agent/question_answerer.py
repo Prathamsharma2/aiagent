@@ -372,7 +372,18 @@ class QuestionAnswerer:
         if any(w in q for w in ["preferred location", "preferred city", "preferred work location"]):
             return "Gurugram, Bengaluru, Hyderabad, Remote"
 
-        # 11. Location / Address / Willingness
+        # 11. Work Authorization (Country-aware for Indian candidate), Location, Address & Demographics
+        foreign_countries = ["united states", "u.s.", "usa", "in the us", "in us", "in the u.s", "united kingdom", "uk", "canada", "europe", "european union", "eu", "australia", "germany", "singapore"]
+        if any(w in q for w in ["authorized", "eligible", "legally", "work permit", "citizenship"]) and any(
+            cls._has_any_word(q, [fc]) for fc in foreign_countries
+        ) and not cls._has_any_word(q, ["india"]):
+            return "No"
+        if any(w in q for w in ["hispanic", "latino"]):
+            return "No"
+        if any(w in q for w in ["time zone", "timezone"]):
+            return "IST (Asia/Kolkata, UTC+05:30)"
+        if any(w in q for w in ["country code", "dial code", "phone code"]):
+            return "+91"
         if any(w in q for w in ["comfortable", "willing", "relocate", "commute", "hybrid", "onsite", "on-site", "shift", "travel", "authorized", "eligible"]):
             return "Yes"
         if any(w in q for w in ["country", "nation"]):
@@ -388,7 +399,7 @@ class QuestionAnswerer:
         if "state" in q or "province" in q:
             return user_data.get("state", "Haryana")
         if "city" in q or "town" in q:
-            return user_data.get("city", "Haryana")
+            return user_data.get("city", "Kurukshetra")
         if any(w in q for w in ["zip", "postal", "pin"]):
             return user_data.get("postal_code", "136118")
         if any(w in q for w in ["location", "address"]):
@@ -573,29 +584,57 @@ class QuestionAnswerer:
         def _is_placeholder(o_txt):
             return not o_txt or o_txt in ("select", "select an option", "choose", "choose an option", "-- select --", "please select")
 
-        # 1. Country / Phone code -> India / +91
-        if any(w in q for w in ["country", "phone country", "country code", "citizenship", "nationality"]):
+        # 1. Country / Phone code -> India / +91 (works even when label text is blank/missing)
+        has_india_opt = any(re.search(r'\bindia\b', o) or "+91" in o for o in opts_lower)
+        has_country_peers = any(re.search(r'\b(united states|canada|united kingdom|afghanistan|australia)\b', o) or "+1" in o or "+44" in o for o in opts_lower)
+        if any(w in q for w in ["country", "phone country", "country code", "dial code", "citizenship", "nationality"]) or (
+            has_india_opt and (has_country_peers or len(opts_lower) >= 5)
+        ):
             for i, o in enumerate(opts_lower):
-                if "india" in o or "+91" in o or o == "in":
+                if o == "india" or "india (+91)" in o or "+91" in o:
+                    return i
+            for i, o in enumerate(opts_lower):
+                if re.search(r'\bindia\b', o) or o == "indian" or o == "in":
                     return i
 
-        # 2. Visa / Sponsorship / Work Permit -> Prefer "No"
-        if any(w in q for w in ["sponsor", "visa", "immigration", "work permit"]):
+        # 1b. Timezone dropdown -> IST / Asia/Kolkata
+        if any(w in q for w in ["time zone", "timezone"]) or any("kolkata" in o or "+05:30" in o or "utc+5:30" in o for o in opts_lower):
+            for kw in ["asia/kolkata", "kolkata", "+05:30", "5:30", "ist", "indian standard"]:
+                for i, o in enumerate(opts_lower):
+                    if kw in o:
+                        return i
+
+        # 1c. State / Province dropdown -> Haryana (or Outside US / Other if only foreign states)
+        if any(w in q for w in ["state", "province", "region"]) or (any(o == "alabama" or o == "haryana" for o in opts_lower)):
+            for kw in ["haryana", "outside us", "non-us", "outside the united states", "international", "other", "not applicable"]:
+                for i, o in enumerate(opts_lower):
+                    if kw in o:
+                        return i
+
+        # 2. Visa / Sponsorship / Work Permit & Foreign Work Authorization -> "No" (India -> "Yes")
+        foreign_countries = ["united states", "u.s.", "usa", "in the us", "in us", "in the u.s", "united kingdom", "uk", "canada", "europe", "european union", "eu", "australia", "germany", "singapore"]
+        is_foreign_work_auth = (
+            any(w in q for w in ["authorized", "eligible", "legally", "work permit", "citizen"])
+            and any(cls._has_any_word(q, [fc]) for fc in foreign_countries)
+            and not cls._has_any_word(q, ["india"])
+        )
+        if is_foreign_work_auth or any(w in q for w in ["sponsor", "visa", "immigration", "work permit"]):
             for i, o in enumerate(opts_lower):
                 if not _is_placeholder(o) and (o == "no" or o.startswith("no ") or o.startswith("no,") or "do not" in o or "not require" in o):
                     return i
 
-        # 3. Other Job Offers / Serving Notice -> Prefer "No"
-        if any(w in q for w in ["other offer", "another offer", "hold any offer", "currently serving"]):
+        # 3. Other Job Offers / Serving Notice / Hispanic -> Prefer "No"
+        if any(w in q for w in ["other offer", "another offer", "hold any offer", "currently serving", "hispanic", "latino"]):
             for i, o in enumerate(opts_lower):
-                if not _is_placeholder(o) and (o == "no" or o.startswith("no ") or "not" in o):
+                if not _is_placeholder(o) and (o == "no" or o.startswith("no ") or "not hispanic" in o or "not " in o):
                     return i
 
-        # 4. Disability / Veteran / Diversity -> Prefer "Decline" / "Prefer not" / "No"
+        # 4. Disability / Veteran / Diversity -> Prefer "Decline" / "Prefer not" / "Not a veteran" / "No"
         if any(w in q for w in ["disability", "veteran", "race", "ethnicity", "diversity"]):
-            for i, o in enumerate(opts_lower):
-                if any(d in o for d in ["decline", "prefer not", "wish not", "don't wish", "do not wish", "no"]):
-                    return i
+            for d in ["i am not a", "not a protected", "not a veteran", "decline", "prefer not", "wish not", "don't wish", "do not wish", "no"]:
+                for i, o in enumerate(opts_lower):
+                    if d in o or o == "no":
+                        return i
 
         # 5. Gender, Salutation / Prefix (Mr.), & Pronouns
         norm_opts = [re.sub(r'[^a-z]', '', o) for o in opts_lower]

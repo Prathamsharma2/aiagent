@@ -23,7 +23,7 @@ def get_user_data(cover_letter="", resume_path=""):
         "email": "kkrpratham33@gmail.com",
         "phone": "7988105180",
         "country": "India",
-        "city": "kurukshetra",
+        "city": "Kurukshetra",
         "state": "Haryana",
         "postal_code": "136118",
         "address": "Haryana, India",
