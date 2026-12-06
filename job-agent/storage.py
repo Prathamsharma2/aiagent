@@ -92,6 +92,11 @@ class JobDatabase:
                     status TEXT,
                     created_at TEXT
                 );
+                CREATE TABLE IF NOT EXISTS daily_flags (
+                    flag_key TEXT PRIMARY KEY,
+                    flag_date TEXT,
+                    flag_value TEXT
+                );
             """)
 
     def _migrate_legacy_json(self):
@@ -410,6 +415,30 @@ class JobDatabase:
         except Exception:
             pass
         return report
+
+    def mark_easy_apply_limit_today(self):
+        """Records today's date in SQLite so restarts today skip straight to External ATS jobs."""
+        today = time.strftime("%Y-%m-%d")
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO daily_flags (flag_key, flag_date, flag_value) VALUES (?, ?, ?)",
+                    ("easy_apply_daily_limit", today, "1"),
+                )
+        except Exception:
+            pass
+
+    def is_easy_apply_limit_active_today(self) -> bool:
+        """Returns True if LinkedIn's Easy Apply daily limit was already hit today."""
+        today = time.strftime("%Y-%m-%d")
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT flag_date, flag_value FROM daily_flags WHERE flag_key = 'easy_apply_daily_limit'"
+                ).fetchone()
+                return bool(row and row[0] == today and row[1] == "1")
+        except Exception:
+            return False
 
     def print_analytics_report(self):
         rep = self.get_analytics_report()

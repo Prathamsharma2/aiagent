@@ -35,6 +35,9 @@ class JobApplier:
         os.makedirs(self.data_dir, exist_ok=True)
         os.makedirs(os.path.join(self.data_dir, "failures"), exist_ok=True)
         self.db = JobDatabase(data_dir=self.data_dir)
+        self.easy_apply_limit_reached = self.db.is_easy_apply_limit_active_today()
+        if self.easy_apply_limit_reached:
+            print("\n⚠️ [SAVED LIMIT] LinkedIn Easy Apply daily limit was already reached earlier today — starting directly with Non-Easy Apply (External ATS) jobs!")
         self.premium = LinkedInPremiumTools(data_dir=self.data_dir)
         self.tracker = ApplicationTracker(data_dir=self.data_dir)
         self.applied_file = os.path.join(self.data_dir, "applied_job_ids.json")
@@ -502,18 +505,25 @@ class JobApplier:
             "easy apply limit",
             "easy apply application limit",
             "daily application limit",
+            "daily submission limit",
             "application limit for today",
             "limit for today",
             "today's easy apply",
             "reached your daily",
             "reached the daily",
+            "you've reached the daily",
+            "you have reached the daily",
             "daily limit for easy apply",
             "you've reached the easy apply",
             "you have reached the easy apply",
+            "maximum number of easy apply",
+            "exceeded the daily limit",
             "limit daily submissions",
+            "we limit daily",
             "prevent spam, we limit",
             "apply again tomorrow",
             "try again tomorrow",
+            "save this job and apply tomorrow",
             "saved for tomorrow",
         )
         try:
@@ -530,16 +540,24 @@ class JobApplier:
                 ".scaffold-layout__detail",
                 "main",
             ]:
-                for el in self.page.locator(sel).all()[:4]:
+                for el in self.page.locator(sel).all()[:6]:
                     try:
                         if el.is_visible(timeout=100):
                             txt = (el.inner_text() or "").replace("\u2019", "'").replace("\u2018", "'").lower()[:3000]
                             if any(p in txt for p in limit_phrases):
                                 self.easy_apply_limit_reached = True
+                                self.db.mark_easy_apply_limit_today()
                                 print("\n⚠️ [DAILY LIMIT DETECTED] LinkedIn Easy Apply limit reached for today! Switching to Non-Easy Apply jobs...")
                                 return True
                     except Exception:
                         pass
+            # Also check if Easy Apply button itself is disabled due to daily limit
+            disabled_ea = self.page.locator("button[disabled]:has-text('Easy Apply'), button[aria-disabled='true']:has-text('Easy Apply')").first
+            if disabled_ea.is_visible(timeout=100):
+                self.easy_apply_limit_reached = True
+                self.db.mark_easy_apply_limit_today()
+                print("\n⚠️ [DAILY LIMIT DETECTED] Easy Apply button is disabled! Switching to Non-Easy Apply jobs...")
+                return True
         except Exception:
             pass
         return False
@@ -581,6 +599,7 @@ class JobApplier:
             self.consecutive_ea_no_modal += 1
             if self.consecutive_ea_no_modal >= 3 and not self.easy_apply_limit_reached:
                 self.easy_apply_limit_reached = True
+                self.db.mark_easy_apply_limit_today()
                 print("\n⚠️ [DAILY LIMIT / EA BLOCKED] Easy Apply failed to open 3x in a row — switching to Non-Easy Apply External jobs!")
             return False
         self.consecutive_ea_no_modal = 0
@@ -1127,16 +1146,18 @@ class JobApplier:
                         "main a:has-text('Apply'):not(:has-text('Easy Apply')):not(:has-text('Applied'))",
                     ]:
                         try:
-                            loc = self.page.locator(sel).first
-                            if loc.is_visible(timeout=250):
-                                b_id = (loc.get_attribute("id") or "").lower()
-                                b_aria = (loc.get_attribute("aria-label") or "").lower()
-                                b_txt = (loc.inner_text() or "").strip().lower()
-                                if any(bad in b_id or bad in b_aria or bad in b_txt for bad in ["searchfilter", "filter", "applied", "easy apply", "job alert", "save"]):
-                                    continue
-                                if b_txt == "apply" or b_txt.startswith("apply") or "apply" in b_aria:
-                                    ext_btn = loc
-                                    break
+                            for loc in self.page.locator(sel).all()[:5]:
+                                if loc.is_visible(timeout=200):
+                                    b_id = (loc.get_attribute("id") or "").lower()
+                                    b_aria = (loc.get_attribute("aria-label") or "").lower()
+                                    b_txt = (loc.inner_text() or "").strip().lower()
+                                    if any(bad in b_id or bad in b_aria or bad in b_txt for bad in ["searchfilter", "filter", "applied", "easy apply", "job alert", "save"]):
+                                        continue
+                                    if b_txt == "apply" or b_txt.startswith("apply") or "apply" in b_aria:
+                                        ext_btn = loc
+                                        break
+                            if ext_btn:
+                                break
                         except Exception:
                             pass
 

@@ -159,7 +159,7 @@ def run_agent():
                     print("🏆 Daily Goal Reached! Stopping combined loop.")
                     break
 
-                # Turn A: LinkedIn Tab (switches automatically to Non-Easy Apply once Easy Apply daily limit hits)
+                # Turn A: LinkedIn Tab (switches immediately to Non-Easy Apply once Easy Apply daily limit hits)
                 try:
                     li_mode = "external_only" if (applier.easy_apply_limit_reached or start_external_only) else "easy_only"
                     li_jobs = searcher._build_linkedin_jobs(role, location="India", count=25, easy_apply_only=(li_mode == "easy_only"))
@@ -176,6 +176,22 @@ def run_agent():
                         li_applied += added
                         total_applied += added
                         print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
+
+                    # If Easy Apply daily limit hit right now during easy_only, immediately switch to External ATS for this role!
+                    if li_mode == "easy_only" and applier.easy_apply_limit_reached and not applier.security_triggered:
+                        ext_jobs = searcher._build_linkedin_jobs(role, location="India", count=50, easy_apply_only=False)
+                        if ext_jobs:
+                            print(f"\n🌐 [Tab 1 - LinkedIn (external_only)] Switching immediately to Non-Easy Apply for '{role}'...")
+                            added_ext = applier.apply_all_on_search_page(
+                                search_url=ext_jobs[0]["url"],
+                                resume_path=default_resume,
+                                user_data=user_data,
+                                max_apply_per_page=3,
+                                mode="external_only",
+                            )
+                            li_applied += added_ext
+                            total_applied += added_ext
+                            print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
                 except Exception as e:
                     print(f"❌ Error in LinkedIn turn for {role}: {e}")
 
@@ -218,7 +234,7 @@ def run_agent():
         ext_applied = 0
         try:
             # Phase 1: Easy Apply until daily limit is hit or batch cap (20) reached
-            if not start_external_only:
+            if not start_external_only and not applier.easy_apply_limit_reached:
                 for job in linkedin_easy:
                     if applier.page and applier.page.is_closed():
                         break
