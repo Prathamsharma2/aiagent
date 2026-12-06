@@ -1,0 +1,143 @@
+{
+  "name": "Pratham Sharma",
+  "first_name": "Pratham",
+  "last_name": "Sharma",
+  "salutation": "Mr.",
+  "gender": "Male",
+  "pronouns": "He/Him",
+  "phone": "7988105180",
+  "phone_dial_code": "+91",
+  "email": "kkrpratham33@gmail.com",
+  "country": "India",
+  "nationality": "Indian",
+  "city": "Kurukshetra",
+  "state": "Haryana",
+  "postal_code": "136118",
+  "address": "Haryana, India",
+  "preferred_locations": ["Gurugram", "Bengaluru", "Hyderabad", "Remote"],
+  "linkedin_url": "https://www.linkedin.com/in/prathamsharma2",
+  "github_url": "https://github.com/Prathamsharma2",
+  "portfolio_url": "https://github.com/Prathamsharma2",
+  "education": {
+    "university": "Chitkara University",
+    "degree": "Bachelor of Engineering",
+    "field_of_study": "Computer Science",
+    "start_month": "May",
+    "start_year": "2023",
+    "end_month": "August",
+    "end_year": "2026",
+    "gpa": "8.5",
+    "percentage": "85"
+  },
+  "experience": {
+    "total_text": "6 months",
+    "months": "6",
+    "numeric_years": "1",
+    "max_eligible_required_years": 2,
+    "current_company": "HastyGo",
+    "current_title": "Software Engineer",
+    "ds_company": "SkyBrisk",
+    "ds_title": "Data Science Intern",
+    "work_start_year": "2025",
+    "work_start_month": "July",
+    "past_employers": ["HastyGo", "SkyBrisk", "Best Deal"]
+  },
+  "compensation": {
+    "current_ctc_annual": "0",
+    "expected_ctc_annual": "1200000",
+    "expected_ctc_lpa": "12",
+    "expected_ctc_monthly": "100000",
+    "notice_period_days": "15"
+  },
+  "eligibility": {
+    "authorized_countries": ["India"],
+    "requires_visa_sponsorship": false,
+    "open_to_relocate": true,
+    "open_to_hybrid_onsite_remote": true
+  },
+  "skills_experience": {
+    "python": 1,
+    "sql": 1,
+    "postgresql": 1,
+    "mongodb": 1,
+    "supabase": 1,
+    "firebase": 1,
+    "machine learning": 1,
+    "data science": 1,
+    "data analysis": 1,
+    "data visualization": 1,
+    "pandas": 1,
+    "numpy": 1,
+    "scikit-learn": 1,
+    "pytorch": 1,
+    "tensorflow": 1,
+    "keras": 1,
+    "nlp": 1,
+    "computer vision": 1,
+    "opencv": 1,
+    "hugging face": 1,
+    "langchain": 1,
+    "generative ai": 1,
+    "llm": 1,
+    "fastapi": 1,
+    "django": 1,
+    "flask": 1,
+    "node.js": 1,
+    "react": 1,
+    "next.js": 1,
+    "electron": 1,
+    "javascript": 1,
+    "c++": 1,
+    "java": 1,
+    "power bi": 1,
+    "tableau": 1,
+    "git": 1,
+    "n8n": 1,
+    "rest api": 1,
+    "docker": 0,
+    "kubernetes": 0,
+    "sap": 0,
+    "salesforce": 0,
+    "cobol": 0,
+    "ruby on rails": 0,
+    "php": 0,
+    "swift": 0,
+    "kotlin": 0,
+    "flutter": 0
+  },
+  "projects": [
+    {
+      "name": "AI Transport Management System",
+      "stack": ["Electron.js", "React", "Python", "Supabase"],
+      "highlight": "Built a desktop transport platform with 60+ pages and operational features."
+    },
+    {
+      "name": "Quikry",
+      "stack": ["Python", "Django", "Node.js", "Talend Spoon", "React Native"],
+      "highlight": "A logistics platform with AI-based tracking and route optimization."
+    },
+    {
+      "name": "Nexora",
+      "stack": ["Python", "Pinecone", "LangChain", "FastAPI"],
+      "highlight": "Built an AI Automation Suite achieving 50% efficiency and 40% engagement gain."
+    },
+    {
+      "name": "LinkedIn Auto Job Application Agent",
+      "stack": ["Agentic AI", "Playwright", "Python"],
+      "highlight": "Automates multi-step job application workflows with local AI decision intelligence."
+    }
+  ],
+  "certifications": [
+    "Oracle Certified Generative AI Professional (OCI 2025)",
+    "TATA GenAI Powered Data Analytics Job Simulation",
+    "TATA Data Visualisation: Empowering Business with Effective Insights",
+    "Deloitte Data Analytics Job Simulation",
+    "JPMorgan Chase & Co Software Engineering Job Simulation",
+    "LinkedIn Learning: Career Skills in Data Analytics (Dec 2026)"
+  ],
+  "safety": {
+    "min_match_score_for_outreach": 70,
+    "max_daily_recruiter_outreach": 8,
+    "outreach_mode": "auto"
+  }
+}

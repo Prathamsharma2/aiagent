@@ -5,26 +5,18 @@ import time
 import urllib.request
 
 
+from profile_loader import format_resume_facts
+from storage import JobDatabase
+
 class LocalAIBrain:
     """
     Lightweight Local AI Brain powered by Ollama (MacBook M1 8GB friendly, zero cost)
-    with fast deterministic scoring & Application Intelligence Tracker fallback.
+    with modular JobIntelligence scoring & SQLite-backed ApplicationTracker.
 
     Direct localhost ProxyHandler({}) ensures system HTTP_PROXY never intercepts 127.0.0.1:11434.
     """
 
-    RESUME_FACTS = (
-        "Candidate: Pratham Sharma | Male | Kurukshetra, Haryana, India | Phone: +91-7988105180 | Email: kkrpratham33@gmail.com\n"
-        "Education: Chitkara University, B.E. Computer Science (May 2023 - Aug 2026, GPA 8.5/10).\n"
-        "Work Experience (~6 months total, fresher/entry-level):\n"
-        "- Software Engineer / Full-Stack Developer at HastyGo (July 2025 - Present): Built GenAI medical assistant for patient data insights; fine-tuned LLM & ML models on real healthcare datasets.\n"
-        "- Founder & Software Developer at Best Deal (July 2025 - Aug 2025): End-to-end backend APIs, data analysis, automated workflows & AI agents.\n"
-        "- Data Science Intern at SkyBrisk (Aug 2025 - Present): Data preprocessing, cleaning, EDA (Pandas, NumPy), ML prediction/pattern models & visualization reports.\n"
-        "Projects: AI Transport Management System (Electron.js, React, Python, Supabase - 60+ features), Quikry (Python/Django, Node.js, Talend Spoon, React Native), Nexora (Python, Pinecone, LangChain, FastAPI - 50% efficiency gain), LinkedIn Auto Job Agent (Playwright, Agentic AI).\n"
-        "Certifications: Oracle OCI 2025 Certified Generative AI Professional, TATA GenAI Data Analytics, TATA Data Visualisation, Deloitte Data Analytics, JPMorgan Software Engineering, LinkedIn Learning Data Analytics (Dec 2026).\n"
-        "Skills: Python, C++, JavaScript, Java, React.js, Next.js, Flask, Django, Node.js, FastAPI, SQL, PostgreSQL, MongoDB, TensorFlow, PyTorch, Keras, Scikit-learn, OpenCV, Hugging Face, Pandas, NumPy, NLP, Computer Vision, LangChain, Power BI, Tableau, n8n, Git.\n"
-        "Compensation & Logistics: Current CTC = 0 INR | Expected CTC = 1200000 INR/year (12 LPA, 100000 INR/month) | Notice Period = 15 days | Authorized to work in India = Yes | Authorized in US/UK/EU/Canada = No | Requires Visa Sponsorship = No."
-    )
+    RESUME_FACTS = format_resume_facts()
 
     _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     _cached_model = None
@@ -86,47 +78,13 @@ class LocalAIBrain:
     @classmethod
     def score_job_match(cls, job_title: str, company_name: str, job_desc: str = "") -> dict:
         """
-        Scores job fit (0-100) and decision ('APPLY' | 'REVIEW' | 'SKIP') against Pratham's profile.
-        Combines deterministic skill/seniority intelligence with fast validation.
+        Delegates scoring to the modular 6-factor explainable job_intelligence engine.
         """
-        t_low = (job_title or "").lower()
-        jd_low = (job_desc or "").lower()
-        combined = f"{t_low} {jd_low}"
-
-        # Hard seniority / domain mismatch checks
-        sen_match = re.search(r'(?:minimum|at least|requires?)\s+([4-9]|1[0-5])\s*\+?\s*(?:years|yrs)', jd_low[:1500])
-        if sen_match and not any(k in t_low for k in ["intern", "fresher", "junior", "associate", "entry"]):
-            yrs = int(sen_match.group(1))
-            if yrs >= 5:
-                return {"score": 15, "decision": "SKIP", "reason": f"Requires {yrs}+ years experience", "matched_skills": []}
-
-        # Skill overlap calculation across verified resume stack
-        skills_map = [
-            ("Python", ["python"]), ("SQL", ["sql", "postgresql", "mysql"]),
-            ("Machine Learning", ["machine learning", "ml"]), ("Data Science", ["data science", "data scientist"]),
-            ("GenAI/LLM", ["genai", "generative ai", "llm", "rag", "langchain"]),
-            ("Pandas/NumPy", ["pandas", "numpy"]), ("PyTorch/TF", ["pytorch", "tensorflow", "keras", "scikit"]),
-            ("Analytics/BI", ["power bi", "powerbi", "tableau", "eda", "visualization", "analytics"]),
-            ("FastAPI/Django", ["fastapi", "django", "flask"]), ("React/Node", ["react", "node.js", "nodejs", "next.js"]),
-            ("NLP/CV", ["nlp", "computer vision", "opencv", "hugging face"]),
-        ]
-        matched = [name for name, keys in skills_map if any(re.search(r'(?<!\w)' + re.escape(k) + r'(?!\w)', combined) for k in keys)]
-
-        score = 35
-        if any(k in t_low for k in ["data", "scientist", "analyst", "ml", "ai", "genai", "python", "software", "developer", "engineer", "intern", "associate"]):
-            score += 25
-        if any(k in t_low for k in ["intern", "fresher", "junior", "entry", "graduate", "trainee", "associate", "i ", " i", "2026", "founding"]):
-            score += 15
-        score += min(len(matched) * 6, 25)
-        score = max(0, min(100, score))
-
-        decision = "APPLY" if score >= 50 else ("REVIEW" if score >= 35 else "SKIP")
-        return {
-            "score": score,
-            "decision": decision,
-            "reason": f"Matched {len(matched)} skill areas ({', '.join(matched[:4])})" if matched else "Role title alignment",
-            "matched_skills": matched,
-        }
+        from job_intelligence import score_job_match as intel_score
+        res = intel_score(job_title, company_name, job_desc)
+        # Keep backward-compatible 'reason' string alongside rich 'reasons' & 'breakdown'
+        res["reason"] = "; ".join(res.get("reasons", [])[:2]) or res.get("decision", "")
+        return res
 
     @classmethod
     def answer_screening_question(cls, question_text: str, job_title: str, company_name: str, job_desc: str = "", max_chars: int = 0, is_num: bool = False) -> str:
@@ -202,14 +160,15 @@ class LocalAIBrain:
 
 class ApplicationTracker:
     """
-    Structured Application Intelligence Tracker (`job-agent/data/application_history.json`).
-    Records every application's company, role, platform, match score, resume, status, and outreach.
+    Structured Application Intelligence Tracker backed by SQLite (JobDatabase)
+    and mirrored safely to application_history.json for backward compatibility.
     """
 
     def __init__(self, data_dir=None):
         if not data_dir:
             data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
         os.makedirs(data_dir, exist_ok=True)
+        self.db = JobDatabase(data_dir=data_dir)
         self.history_file = os.path.join(data_dir, "application_history.json")
 
     def log_event(
@@ -225,33 +184,22 @@ class ApplicationTracker:
         resume_used: str = "",
         recruiter_contacted: str = "",
         notes: str = "",
+        reasons: list = None,
+        matched_skills: list = None,
+        missing_skills: list = None,
     ):
-        entries = []
-        if os.path.exists(self.history_file):
-            try:
-                with open(self.history_file, "r", encoding="utf-8") as f:
-                    entries = json.load(f)
-                    if not isinstance(entries, list):
-                        entries = []
-            except Exception:
-                entries = []
-
-        entries.append({
-            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "job_id": str(job_id or ""),
-            "platform": platform,
-            "company": company,
-            "title": title,
-            "url": url,
-            "status": status,
-            "match_score": match_score,
-            "decision": decision,
-            "resume_used": os.path.basename(resume_used) if resume_used else "",
-            "recruiter_contacted": recruiter_contacted,
-            "notes": notes,
-        })
-        try:
-            with open(self.history_file, "w", encoding="utf-8") as f:
-                json.dump(entries[-1000:], f, indent=2)
-        except Exception:
-            pass
+        self.db.record_application(
+            job_id=job_id,
+            platform=platform,
+            company=company,
+            title=title,
+            url=url,
+            status=status,
+            match_score=match_score,
+            decision=decision,
+            reasons=reasons or ([notes] if notes else []),
+            matched_skills=matched_skills,
+            missing_skills=missing_skills,
+            resume_used=resume_used,
+            recruiter_contacted=recruiter_contacted,
+        )

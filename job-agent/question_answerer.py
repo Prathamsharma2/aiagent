@@ -4,35 +4,26 @@ import json
 import datetime
 import urllib.request
 from ai_brain import LocalAIBrain
+from profile_loader import format_resume_facts, load_profile
+from storage import JobDatabase
 
 
 class QuestionAnswerer:
     """
     Context-aware question answering engine for job application forms (LinkedIn, Naukri, etc.).
-    Analyzes BOTH the specific form question AND the actual job description (title, company, JD)
-    against Pratham Sharma's verified resume to produce exact, thoughtful answers.
+    Uses profile.json as Single Source of Truth + deterministic skills_experience lookup,
+    SQLite qa_cache consistency, and unknown_questions logging for uncertain fields.
     """
 
-    RESUME_SKILLS = [
-        "Python", "SQL", "PostgreSQL", "Machine Learning", "Data Science",
-        "Data Analysis", "Data Visualization", "Pandas", "NumPy", "Scikit-learn",
-        "PyTorch", "TensorFlow", "Keras", "NLP", "LangChain", "Generative AI",
-        "FastAPI", "Django", "Flask", "Node.js", "React.js", "Next.js",
-        "JavaScript", "C++", "Java", "PowerBI", "Tableau", "MongoDB",
-        "Firebase", "Supabase", "Docker", "Git", "REST API", "OpenCV", "Hugging Face"
-    ]
+    RESUME_SKILLS = load_profile().get("skills_primary", [])
+    RESUME_SUMMARY = format_resume_facts()
+    _db_instance = None
 
-    RESUME_SUMMARY = (
-        "Candidate: Pratham Sharma | B.E. Computer Science, Chitkara University (May 2023 - Aug 2026, 8.5 GPA) | Haryana, India.\n"
-        "Phone: 7988105180 | Email: kkrpratham33@gmail.com | Notice Period: 15 days | Current CTC: 0 | Expected CTC: 12 LPA (1200000).\n"
-        "Experience (6+ months hands-on):\n"
-        "1. Software Engineer / Full-Stack Developer at HastyGo (July 2025 - Present): Built GenAI medical assistant for patient data analysis & insights, fine-tuned LLM and ML models on real healthcare datasets.\n"
-        "2. Founder & Software Developer at Best Deal (July 2025 - Aug 2025): End-to-end software development, API integrations, data analysis, automated workflows & ML insights, AI agents.\n"
-        "3. Data Science Intern at SkyBrisk (Aug 2025 - Present): Data preprocessing, cleaning, EDA using Pandas/NumPy, ML algorithms for prediction & pattern recognition, visualizations & reports.\n"
-        "Key Projects: AI Transport Management System (Electron.js, React, Python, Supabase - 60+ pages), Quikry (Python/Django, Node.js, Talend Spoon, React Native logistics platform), Nexora (Python, Pinecone, LangChain, FastAPI - 50% efficiency gain), LinkedIn Auto Job Application Agent (Agentic AI, Playwright, Gmail).\n"
-        "Certifications: Oracle Certified OCI 2025 Generative AI Professional (OCP), TATA GenAI Data Analytics Simulation, TATA Data Visualisation, Deloitte Data Analytics Simulation, JPMorgan Chase Software Engineering Simulation, LinkedIn Learning Career Skills in Data Analytics (Dec 2026).\n"
-        "Skills: Python, SQL, PostgreSQL, Pandas, NumPy, Scikit-learn, PyTorch, TensorFlow, LangChain, FastAPI, Django, React.js, Node.js, PowerBI, Tableau, MongoDB, Git."
-    )
+    @classmethod
+    def _get_db(cls) -> JobDatabase:
+        if cls._db_instance is None:
+            cls._db_instance = JobDatabase()
+        return cls._db_instance
 
     OPEN_ENDED_CUES = [
         "why do you", "why would you", "why are you", "why should we",
@@ -320,6 +311,33 @@ class QuestionAnswerer:
         if has_year and has_month and not is_num and any(w in q for w in ["total work experience", "total experience", "work experience"]):
             return "0 Years 6 Months"
 
+        # Exact Single-Source-of-Truth lookup for per-skill years (`profile.json["skills_experience"]`)
+        prof = load_profile()
+        skills_exp = prof.get("skills_experience", {}) or {}
+        if has_duration_cue or "experience" in q or cls._has_any_word(q, ["year", "years", "exp", "tenure"]):
+            # Check longer skill names first (e.g. 'machine learning' before 'ai')
+            sorted_skills = sorted(skills_exp.items(), key=lambda kv: len(kv[0]), reverse=True)
+            for sk_key, sk_yrs in sorted_skills:
+                sk_phrase = sk_key.replace("_", " ").strip()
+                aliases = [sk_phrase]
+                if sk_key == "nodejs":
+                    aliases.append("node.js")
+                elif sk_key == "nextjs":
+                    aliases.append("next.js")
+                elif sk_key == "scikit_learn":
+                    aliases.append("scikit-learn")
+                elif sk_key == "rest_api":
+                    aliases.extend(["rest apis", "restful api"])
+                elif sk_key == "power_bi":
+                    aliases.append("powerbi")
+                if cls._has_any_word(q, aliases) and not any(w in q for w in ["where", "city", "location", "reside", "live"]):
+                    yrs_int = int(sk_yrs) if float(sk_yrs).is_integer() else sk_yrs
+                    if yrs_int == 0:
+                        return "0"
+                    if has_month:
+                        return str(prof.get("experience", {}).get("total_months", 6))
+                    return str(yrs_int)
+
         # Unfamiliar niche domain -> answer 0 honestly
         unfamiliar_domains = [
             "electronic trading", "algorithmic trading", "high frequency trading", "hft",
@@ -429,16 +447,31 @@ class QuestionAnswerer:
         if any(w in q for w in ["certification", "certifications", "certificate"]):
             return "Oracle Certified Generative AI Professional (OCI 2025), TATA GenAI Data Analytics, TATA Data Visualisation, Deloitte Data Analytics, JPMorgan Chase Software Engineering, LinkedIn Learning Career Skills in Data Analytics."
 
-        # 14. Smart AI + Fallback for ANY unforeseen custom question (obeys max_chars & is_num!)
+        # 14. Check QA cache for recurring unfamiliar non-textarea questions, else Local LLM / safe fallback + unknown logger
+        db = cls._get_db()
+        norm_key = re.sub(r"\s+", " ", q).strip()[:240]
+        if norm_key and not is_textarea:
+            cached_ans, cached_conf = db.get_cached_answer(norm_key)
+            if cached_ans is not None and cached_conf >= 0.7:
+                return cached_ans
+
         if LocalAIBrain.get_ollama_model() and (is_textarea or "?" in q_clean or len(q_clean.split()) >= 4):
             ai_ans = LocalAIBrain.answer_screening_question(
                 q_clean, job_title, company_name, job_desc, max_chars=max_chars, is_num=is_num
             )
             if ai_ans:
+                if norm_key and not is_textarea:
+                    db.cache_answer(norm_key, ai_ans, source="ollama", confidence=0.75)
+                db.log_unknown_question(
+                    q_clean, job_title=job_title, company=company_name,
+                    field_type=("number" if is_num else ("textarea" if is_textarea else "text")),
+                    fallback_answer=ai_ans,
+                )
                 return ai_ans
 
         if is_num:
-            return "1"
+            db.log_unknown_question(q_clean, job_title=job_title, company=company_name, field_type="number", fallback_answer="0")
+            return "0"
         if is_textarea and (not max_chars or max_chars > 40):
             ans_txt = cls._generate_meaningful_answer(q_clean, job_title, company_name, job_desc, user_data)
             return ans_txt[:max_chars].rsplit(" ", 1)[0].strip() if (max_chars and len(ans_txt) > max_chars) else ans_txt
@@ -448,11 +481,12 @@ class QuestionAnswerer:
             "family member", "government official", "accommodation", "hispanic", "latino"
         ]
         if any(q.startswith(w) or f" {w} " in q for w in ["do you", "are you", "have you", "can you", "will you", "would you", "is it"]):
-            if any(neg in q for neg in negative_yn_cues):
-                return "No"
-            return "Yes"
+            ans_yn = "No" if any(neg in q for neg in negative_yn_cues) else "Yes"
+            db.log_unknown_question(q_clean, job_title=job_title, company=company_name, field_type="yes_no", fallback_answer=ans_yn)
+            return ans_yn
         if "?" in q_clean and len(q_clean.split()) >= 6 and (not max_chars or max_chars > 40):
             return cls._generate_meaningful_answer(q_clean, job_title, company_name, job_desc, user_data)
+        db.log_unknown_question(q_clean, job_title=job_title, company=company_name, field_type="unknown_text", fallback_answer="")
         return ""
 
     @classmethod

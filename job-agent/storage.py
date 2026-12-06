@@ -1,0 +1,430 @@
+import json
+import os
+import sqlite3
+import time
+
+
+class JobDatabase:
+    """
+    Crash-safe SQLite storage layer (`job-agent/data/jobs.db`) replacing brittle
+    append-only JSON files while automatically migrating existing JSON history on startup.
+
+    Tracks:
+    - applications: Full lifecycle, explainable match score, missing skills, & outcome learning
+    - manual_queue: High-value jobs skipped for Workday/Oracle/CAPTCHA -> data/manual_queue.md
+    - qa_cache: Consistent question -> verified answer cache
+    - unknown_questions: Unfamiliar questions flagged for review -> data/unknown_questions.json
+    - outreach_log: Recruiter outreach ledger for daily rate safety & semi-auto drafts
+    """
+
+    def __init__(self, data_dir: str = None):
+        if not data_dir:
+            data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+        self.data_dir = data_dir
+        os.makedirs(self.data_dir, exist_ok=True)
+        self.db_path = os.path.join(self.data_dir, "jobs.db")
+        self.manual_queue_path = os.path.join(self.data_dir, "manual_queue.md")
+        self.unknown_json_path = os.path.join(self.data_dir, "unknown_questions.json")
+        self.drafts_md_path = os.path.join(self.data_dir, "outreach_drafts.md")
+        self._init_schema()
+        self._migrate_legacy_json()
+
+    def _connect(self):
+        return sqlite3.connect(self.db_path, timeout=10)
+
+    def _init_schema(self):
+        with self._connect() as conn:
+            conn.executescript("""
+                CREATE TABLE IF NOT EXISTS applications (
+                    job_id TEXT PRIMARY KEY,
+                    platform TEXT,
+                    company TEXT,
+                    title TEXT,
+                    url TEXT,
+                    match_score INTEGER DEFAULT 0,
+                    decision TEXT,
+                    reasons_json TEXT,
+                    matched_skills_json TEXT,
+                    missing_skills_json TEXT,
+                    resume_used TEXT,
+                    recruiter_contacted TEXT,
+                    status TEXT,
+                    response_received INTEGER DEFAULT 0,
+                    interview_received INTEGER DEFAULT 0,
+                    rejection_reason TEXT,
+                    applied_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS manual_queue (
+                    job_id TEXT PRIMARY KEY,
+                    company TEXT,
+                    title TEXT,
+                    url TEXT,
+                    match_score INTEGER DEFAULT 0,
+                    skip_reason TEXT,
+                    missing_skills_json TEXT,
+                    created_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS qa_cache (
+                    question_norm TEXT PRIMARY KEY,
+                    answer TEXT,
+                    source TEXT,
+                    confidence REAL DEFAULT 1.0,
+                    updated_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS unknown_questions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    question_text TEXT,
+                    job_title TEXT,
+                    company TEXT,
+                    field_type TEXT,
+                    fallback_answer TEXT,
+                    created_at TEXT,
+                    UNIQUE(question_text, field_type)
+                );
+                CREATE TABLE IF NOT EXISTS outreach_log (
+                    profile_url TEXT PRIMARY KEY,
+                    recruiter_name TEXT,
+                    company TEXT,
+                    job_title TEXT,
+                    action_type TEXT,
+                    note_text TEXT,
+                    dm_text TEXT,
+                    status TEXT,
+                    created_at TEXT
+                );
+            """)
+
+    def _migrate_legacy_json(self):
+        """Migrates existing applied_job_ids.json, application_history.json, and outreach JSON once."""
+        try:
+            with self._connect() as conn:
+                ids_file = os.path.join(self.data_dir, "applied_job_ids.json")
+                if os.path.exists(ids_file):
+                    try:
+                        with open(ids_file, "r", encoding="utf-8") as f:
+                            ids = json.load(f)
+                        if isinstance(ids, list):
+                            for jid in ids:
+                                conn.execute(
+                                    "INSERT OR IGNORE INTO applications (job_id, platform, status, applied_at) VALUES (?, 'LinkedIn', 'applied', ?)",
+                                    (str(jid), time.strftime("%Y-%m-%d %H:%M:%S")),
+                                )
+                    except Exception:
+                        pass
+
+                hist_file = os.path.join(self.data_dir, "application_history.json")
+                if os.path.exists(hist_file):
+                    try:
+                        with open(hist_file, "r", encoding="utf-8") as f:
+                            hist = json.load(f)
+                        if isinstance(hist, list):
+                            for row in hist:
+                                jid = str(row.get("job_id") or "")
+                                if not jid:
+                                    continue
+                                conn.execute(
+                                    """INSERT OR IGNORE INTO applications
+                                    (job_id, platform, company, title, url, match_score, decision, resume_used, recruiter_contacted, status, applied_at)
+                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                    (
+                                        jid,
+                                        row.get("platform", "LinkedIn"),
+                                        row.get("company", ""),
+                                        row.get("title", ""),
+                                        row.get("url", ""),
+                                        int(row.get("match_score") or 0),
+                                        row.get("decision", ""),
+                                        row.get("resume_used", ""),
+                                        row.get("recruiter_contacted", ""),
+                                        row.get("status", "applied"),
+                                        row.get("timestamp", time.strftime("%Y-%m-%d %H:%M:%S")),
+                                    ),
+                                )
+                    except Exception:
+                        pass
+
+                sent_file = os.path.join(self.data_dir, "premium_outreach_sent.json")
+                if os.path.exists(sent_file):
+                    try:
+                        with open(sent_file, "r", encoding="utf-8") as f:
+                            sent_urls = json.load(f)
+                        if isinstance(sent_urls, list):
+                            for u in sent_urls:
+                                conn.execute(
+                                    "INSERT OR IGNORE INTO outreach_log (profile_url, action_type, status, created_at) VALUES (?, 'connect', 'sent', ?)",
+                                    (str(u).split("?")[0].rstrip("/").lower(), time.strftime("%Y-%m-%d %H:%M:%S")),
+                                )
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    def get_applied_ids(self) -> set:
+        try:
+            with self._connect() as conn:
+                rows = conn.execute("SELECT job_id FROM applications WHERE status = 'applied'").fetchall()
+                return {r[0] for r in rows if r[0]}
+        except Exception:
+            return set()
+
+    def record_application(
+        self,
+        job_id: str,
+        platform: str,
+        company: str,
+        title: str,
+        url: str = "",
+        status: str = "applied",
+        match_score: int = 0,
+        decision: str = "APPLY",
+        reasons: list = None,
+        matched_skills: list = None,
+        missing_skills: list = None,
+        resume_used: str = "",
+        recruiter_contacted: str = "",
+    ):
+        jid = str(job_id or f"anon-{int(time.time()*1000)}")
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO applications
+                (job_id, platform, company, title, url, match_score, decision, reasons_json,
+                 matched_skills_json, missing_skills_json, resume_used, recruiter_contacted, status, applied_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET
+                    status=excluded.status,
+                    match_score=MAX(applications.match_score, excluded.match_score),
+                    decision=excluded.decision,
+                    reasons_json=excluded.reasons_json,
+                    matched_skills_json=excluded.matched_skills_json,
+                    missing_skills_json=excluded.missing_skills_json,
+                    resume_used=CASE WHEN excluded.resume_used != '' THEN excluded.resume_used ELSE applications.resume_used END,
+                    recruiter_contacted=CASE WHEN excluded.recruiter_contacted != '' THEN excluded.recruiter_contacted ELSE applications.recruiter_contacted END,
+                    applied_at=excluded.applied_at
+                """,
+                (
+                    jid,
+                    platform,
+                    company,
+                    title,
+                    url,
+                    int(match_score or 0),
+                    decision,
+                    json.dumps(reasons or []),
+                    json.dumps(matched_skills or []),
+                    json.dumps(missing_skills or []),
+                    os.path.basename(resume_used) if resume_used else "",
+                    recruiter_contacted or "",
+                    status,
+                    now,
+                ),
+            )
+
+    def add_manual_queue(self, job_id: str, company: str, title: str, url: str, match_score: int, skip_reason: str, missing_skills: list = None):
+        jid = str(job_id or "")
+        if not jid:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO manual_queue
+                (job_id, company, title, url, match_score, skip_reason, missing_skills_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (jid, company, title, url, int(match_score or 0), skip_reason, json.dumps(missing_skills or []), time.strftime("%Y-%m-%d %H:%M:%S")),
+            )
+        self._export_manual_queue_md()
+
+    def _export_manual_queue_md(self):
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT match_score, company, title, skip_reason, url, missing_skills_json, job_id FROM manual_queue ORDER BY match_score DESC, created_at DESC LIMIT 100"
+                ).fetchall()
+            lines = [
+                "# Manual Application Queue (Sorted by Match Score)",
+                "",
+                "High-match jobs skipped cleanly due to Enterprise Login Walls (Workday/Oracle/SuccessFactors) or CAPTCHA:",
+                "",
+                "| Score | Company | Role | Skip Reason | Missing Skills | Direct Apply Link |",
+                "| :---: | :--- | :--- | :--- | :--- | :--- |",
+            ]
+            for score, comp, title, reason, url, miss_j, jid in rows:
+                try:
+                    miss = ", ".join(json.loads(miss_j or "[]")[:4])
+                except Exception:
+                    miss = ""
+                link = url or f"https://www.linkedin.com/jobs/view/{jid}/"
+                c_clean = (comp or "").replace("|", "-")
+                t_clean = (title or "").replace("|", "-")
+                r_clean = (reason or "").replace("|", "-")
+                lines.append(f"| **{score}** | {c_clean} | {t_clean} | {r_clean} | {miss or '-'} | [Apply]({link}) |")
+            with open(self.manual_queue_path, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+        except Exception:
+            pass
+
+    def get_cached_answer(self, question_norm: str):
+        try:
+            with self._connect() as conn:
+                row = conn.execute("SELECT answer, confidence FROM qa_cache WHERE question_norm = ?", (question_norm,)).fetchone()
+                if row:
+                    return row[0], float(row[1] or 1.0)
+        except Exception:
+            pass
+        return None, 0.0
+
+    def cache_answer(self, question_norm: str, answer: str, source: str = "rule", confidence: float = 1.0):
+        if not question_norm or not answer:
+            return
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO qa_cache (question_norm, answer, source, confidence, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (question_norm[:300], str(answer), source, float(confidence), time.strftime("%Y-%m-%d %H:%M:%S")),
+                )
+        except Exception:
+            pass
+
+    def log_unknown_question(self, question_text: str, job_title: str = "", company: str = "", field_type: str = "text", fallback_answer: str = ""):
+        q_clean = (question_text or "").strip()
+        if not q_clean:
+            return
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """INSERT OR IGNORE INTO unknown_questions
+                    (question_text, job_title, company, field_type, fallback_answer, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)""",
+                    (q_clean[:400], job_title[:120], company[:120], field_type, fallback_answer[:200], time.strftime("%Y-%m-%d %H:%M:%S")),
+                )
+                rows = conn.execute(
+                    "SELECT question_text, job_title, company, field_type, fallback_answer, created_at FROM unknown_questions ORDER BY id DESC LIMIT 200"
+                ).fetchall()
+            data = [
+                {"question": r[0], "job_title": r[1], "company": r[2], "field_type": r[3], "fallback_used": r[4], "seen_at": r[5]}
+                for r in rows
+            ]
+            with open(self.unknown_json_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+        except Exception:
+            pass
+
+    def get_today_outreach_count(self) -> int:
+        today = time.strftime("%Y-%m-%d")
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM outreach_log WHERE status IN ('sent', 'dm_sent', 'inmail_sent', 'connected') AND created_at LIKE ?",
+                    (f"{today}%",),
+                ).fetchone()
+                return int(row[0] or 0) if row else 0
+        except Exception:
+            return 0
+
+    def record_outreach(self, profile_url: str, recruiter_name: str, company: str, job_title: str, action_type: str, note_text: str, dm_text: str, status: str):
+        clean_url = (profile_url or "").split("?")[0].rstrip("/").lower()
+        if not clean_url:
+            return
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """INSERT OR REPLACE INTO outreach_log
+                    (profile_url, recruiter_name, company, job_title, action_type, note_text, dm_text, status, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (clean_url, recruiter_name, company, job_title, action_type, note_text, dm_text, status, time.strftime("%Y-%m-%d %H:%M:%S")),
+                )
+            if status == "draft":
+                self._export_outreach_drafts_md()
+        except Exception:
+            pass
+
+    def _export_outreach_drafts_md(self):
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT recruiter_name, company, job_title, profile_url, note_text, dm_text, created_at FROM outreach_log WHERE status = 'draft' ORDER BY created_at DESC LIMIT 50"
+                ).fetchall()
+            lines = ["# Semi-Auto Recruiter Outreach Drafts", ""]
+            for name, comp, title, url, note, dm, ts in rows:
+                lines.extend([
+                    f"## {name} — {comp} ({title})",
+                    f"- **Profile**: {url}",
+                    f"- **Drafted At**: {ts}",
+                    f"- **Connection Note (`<=295` chars)**: `{note}`",
+                    "- **Direct Message**:",
+                    "```text",
+                    dm or "",
+                    "```",
+                    "",
+                ])
+            with open(self.drafts_md_path, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
+        except Exception:
+            pass
+
+    def update_application_outcome(self, job_id: str, response_received: bool = None, interview_received: bool = None, rejection_reason: str = None, status: str = None):
+        """Updates real interview / response outcomes for weekly learning analysis."""
+        with self._connect() as conn:
+            if response_received is not None:
+                conn.execute("UPDATE applications SET response_received = ? WHERE job_id = ?", (1 if response_received else 0, str(job_id)))
+            if interview_received is not None:
+                conn.execute("UPDATE applications SET interview_received = ? WHERE job_id = ?", (1 if interview_received else 0, str(job_id)))
+            if rejection_reason is not None:
+                conn.execute("UPDATE applications SET rejection_reason = ? WHERE job_id = ?", (rejection_reason, str(job_id)))
+            if status is not None:
+                conn.execute("UPDATE applications SET status = ? WHERE job_id = ?", (status, str(job_id)))
+
+    def get_analytics_report(self) -> dict:
+        """Computes platform performance, score distribution, repeated missing skills, & response metrics."""
+        report = {
+            "total_applied": 0,
+            "total_skipped": 0,
+            "manual_queue_count": 0,
+            "unknown_questions_count": 0,
+            "avg_applied_score": 0.0,
+            "by_platform": {},
+            "responses": 0,
+            "interviews": 0,
+            "top_missing_skills": [],
+            "today_outreach_count": self.get_today_outreach_count(),
+        }
+        try:
+            with self._connect() as conn:
+                report["total_applied"] = conn.execute("SELECT COUNT(*) FROM applications WHERE status = 'applied'").fetchone()[0]
+                report["total_skipped"] = conn.execute("SELECT COUNT(*) FROM applications WHERE status = 'skipped'").fetchone()[0]
+                report["manual_queue_count"] = conn.execute("SELECT COUNT(*) FROM manual_queue").fetchone()[0]
+                report["unknown_questions_count"] = conn.execute("SELECT COUNT(*) FROM unknown_questions").fetchone()[0]
+                avg_row = conn.execute("SELECT AVG(match_score) FROM applications WHERE status = 'applied' AND match_score > 0").fetchone()
+                report["avg_applied_score"] = round(float(avg_row[0] or 0.0), 1)
+                report["responses"] = conn.execute("SELECT COUNT(*) FROM applications WHERE response_received = 1").fetchone()[0]
+                report["interviews"] = conn.execute("SELECT COUNT(*) FROM applications WHERE interview_received = 1").fetchone()[0]
+                for plat, cnt in conn.execute("SELECT platform, COUNT(*) FROM applications WHERE status = 'applied' GROUP BY platform").fetchall():
+                    report["by_platform"][plat or "Unknown"] = cnt
+                miss_freq = {}
+                for (mj,) in conn.execute("SELECT missing_skills_json FROM applications WHERE missing_skills_json IS NOT NULL AND missing_skills_json != '[]'").fetchall():
+                    try:
+                        for s in json.loads(mj):
+                            miss_freq[s] = miss_freq.get(s, 0) + 1
+                    except Exception:
+                        pass
+                report["top_missing_skills"] = sorted(miss_freq.items(), key=lambda x: -x[1])[:8]
+        except Exception:
+            pass
+        return report
+
+    def print_analytics_report(self):
+        rep = self.get_analytics_report()
+        print("\n" + "=" * 60)
+        print("📊 APPLICATION INTELLIGENCE REPORT (jobs.db)")
+        print("=" * 60)
+        print(f"✅ Total Applied        : {rep['total_applied']} | Skipped: {rep['total_skipped']}")
+        print(f"📋 Manual Queue Saved   : {rep['manual_queue_count']} (see data/manual_queue.md)")
+        print(f"❓ Unknown Questions    : {rep['unknown_questions_count']} (see data/unknown_questions.json)")
+        print(f"🧠 Avg Match Score      : {rep['avg_applied_score']}/100")
+        print(f"💬 Today Outreach Count : {rep['today_outreach_count']}")
+        print(f"📩 Responses / Interviews: {rep['responses']} / {rep['interviews']}")
+        if rep["by_platform"]:
+            print(f"🌐 Platform Breakdown   : {rep['by_platform']}")
+        if rep["top_missing_skills"]:
+            skills_txt = ", ".join(f"{k} ({v})" for k, v in rep["top_missing_skills"])
+            print(f"🔍 Repeated JD Skills   : {skills_txt}")
+        print("=" * 60 + "\n")

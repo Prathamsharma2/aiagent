@@ -3,6 +3,8 @@ import re
 import json
 import time
 from question_answerer import QuestionAnswerer
+from profile_loader import load_profile
+from storage import JobDatabase
 
 
 class LinkedInPremiumTools:
@@ -39,16 +41,21 @@ class LinkedInPremiumTools:
         "junior", "mern", "fastapi", "django", "flask", "analytics", "bi"
     ]
 
-    def __init__(self, data_dir=None, max_outreach_per_session=15):
+    def __init__(self, data_dir=None, max_outreach_per_session=None):
         if not data_dir:
             data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
         self.data_dir = data_dir
         os.makedirs(self.data_dir, exist_ok=True)
+        safety = load_profile().get("safety", {})
+        self.db = JobDatabase(data_dir=self.data_dir)
         self.sent_file = os.path.join(self.data_dir, "premium_outreach_sent.json")
         self.leads_file = os.path.join(self.data_dir, "premium_recruiter_leads.json")
         self.sent_urls = self._load_sent_urls()
         self.session_outreach_count = 0
-        self.max_outreach_per_session = max_outreach_per_session
+        self.max_outreach_per_session = (
+            max_outreach_per_session if max_outreach_per_session is not None
+            else int(safety.get("max_daily_recruiter_outreach", 8))
+        )
 
     def _load_sent_urls(self):
         if os.path.exists(self.sent_file):
@@ -573,12 +580,21 @@ class LinkedInPremiumTools:
                 except Exception:
                     pass
 
-    def handle_post_apply_outreach(self, browser_context, insights: dict, job_title: str, company_name: str, job_desc: str):
+    def handle_post_apply_outreach(
+        self,
+        browser_context,
+        insights: dict,
+        job_title: str,
+        company_name: str,
+        job_desc: str,
+        match_score: int = 100,
+        outreach_mode: str = None,
+    ):
         """
-        Saves discovered hiring team leads and performs BOTH:
-        1. Free Personalized Connection Invite ('Connect' + note via LinkedIn Premium)
-        2. Direct Message ('Message' button / Free Open Profile DM / Premium InMail if available)
-        with strict FreeGuard protection (zero extra charges / upgrades).
+        Saves discovered hiring team leads and performs safety-gated outreach:
+        - Requires match_score >= min_match_score_for_outreach (default 70)
+        - Enforces daily cap via SQLite JobDatabase (`max_daily_recruiter_outreach`)
+        - In `semi_auto` mode, writes ready-to-review draft to `data/outreach_drafts.md` instead of auto-sending.
         """
         recruiters = (insights or {}).get("recruiters") or []
         if not recruiters:
@@ -591,6 +607,11 @@ class LinkedInPremiumTools:
         if not profile_url:
             return False
 
+        safety = load_profile().get("safety", {})
+        min_score = int(safety.get("min_match_score_for_outreach", 70))
+        max_daily = int(safety.get("max_daily_recruiter_outreach", 8))
+        eff_mode = outreach_mode or safety.get("outreach_mode", "auto")
+
         note = self.build_outreach_note(rec_name, job_title, company_name, job_desc)
         subject, dm_body = self.build_recruiter_dm(rec_name, job_title, company_name, job_desc)
         clean_key = profile_url.lower()
@@ -600,17 +621,47 @@ class LinkedInPremiumTools:
             "profile_url": profile_url,
             "job_title": job_title,
             "company": company_name,
+            "match_score": match_score,
             "top_applicant": bool(insights.get("is_top_applicant")),
             "suggested_note": note,
             "suggested_dm": dm_body,
         })
 
+        if match_score < min_score:
+            print(f"  🛡️ [Outreach Guard] Skipped auto-DM to {rec_name}: match {match_score} < {min_score} threshold.")
+            return False
+
         if clean_key in self.sent_urls:
             print(f"  ℹ️ [Premium] Already reached out to {rec_name} previously.")
             return False
 
-        if self.session_outreach_count >= self.max_outreach_per_session:
-            print(f"  📌 [Premium] Saved {rec_name} to recruiter leads (session outreach cap reached).")
+        if eff_mode == "semi_auto":
+            self.db.record_outreach(
+                profile_url=clean_key,
+                recruiter_name=rec_name,
+                company=company_name,
+                job_title=job_title,
+                action_type="draft",
+                note_text=note,
+                dm_text=dm_body,
+                status="draft",
+            )
+            print(f"  📝 [Semi-Auto] Saved personalized note & DM draft for {rec_name} -> data/outreach_drafts.md")
+            return False
+
+        today_sent = self.db.get_today_outreach_count()
+        if today_sent >= max_daily or self.session_outreach_count >= self.max_outreach_per_session:
+            self.db.record_outreach(
+                profile_url=clean_key,
+                recruiter_name=rec_name,
+                company=company_name,
+                job_title=job_title,
+                action_type="cap_deferred",
+                note_text=note,
+                dm_text=dm_body,
+                status="draft",
+            )
+            print(f"  🛡️ [Outreach Guard] Daily cap reached ({today_sent}/{max_daily}). Saved {rec_name} draft to outreach_drafts.md.")
             return False
 
         rec_page = None
@@ -649,6 +700,16 @@ class LinkedInPremiumTools:
             if any_sent:
                 self._save_sent_url(clean_key)
                 self.session_outreach_count += 1
+                self.db.record_outreach(
+                    profile_url=clean_key,
+                    recruiter_name=rec_name,
+                    company=company_name,
+                    job_title=job_title,
+                    action_type="connect_and_dm",
+                    note_text=note,
+                    dm_text=dm_body,
+                    status="sent",
+                )
                 print(f"  📊 [Outreach Progress] {self.session_outreach_count}/{self.max_outreach_per_session} recruiters contacted")
                 return True
 

@@ -12,6 +12,8 @@ from question_answerer import QuestionAnswerer
 from linkedin_premium import LinkedInPremiumTools
 from external_ats_applier import ExternalATSApplier
 from ai_brain import LocalAIBrain, ApplicationTracker
+from job_intelligence import explain_decision, recommend_resume, score_job_match
+from storage import JobDatabase
 
 class JobApplier:
     def __init__(self, use_tor=False, cover_letter_gen=None, resume_router=None, lock_resume=False, allow_external=False):
@@ -23,6 +25,7 @@ class JobApplier:
         self.lock_resume = lock_resume
         self.allow_external = allow_external
         self.easy_apply_limit_reached = False
+        self.security_triggered = False
         self.consecutive_ea_no_modal = 0
         self.cl_gen = cover_letter_gen or CoverLetterGenerator()
         self.resume_router = None if lock_resume else (resume_router or ResumeRouter())
@@ -30,11 +33,38 @@ class JobApplier:
         script_dir = os.path.dirname(os.path.abspath(__file__))
         self.data_dir = os.path.join(script_dir, "data")
         os.makedirs(self.data_dir, exist_ok=True)
+        os.makedirs(os.path.join(self.data_dir, "failures"), exist_ok=True)
+        self.db = JobDatabase(data_dir=self.data_dir)
         self.premium = LinkedInPremiumTools(data_dir=self.data_dir)
         self.tracker = ApplicationTracker(data_dir=self.data_dir)
         self.applied_file = os.path.join(self.data_dir, "applied_job_ids.json")
-        self.applied_ids = self._load_applied_ids()
+        self.applied_ids = self._load_applied_ids() | self.db.get_applied_ids()
         self.session_skipped_ids = set()
+
+    def _check_security_kill_switch(self, page=None) -> bool:
+        """Halt immediately if LinkedIn displays a security verification, CAPTCHA, or restriction warning."""
+        target = page or self.page
+        if not target:
+            return False
+        try:
+            url_low = (target.url or "").lower()
+            if any(k in url_low for k in ("/checkpoint/", "/challenge/", "security-verification", "authwall")):
+                self.security_triggered = True
+                print("\n🛑 [SECURITY KILL SWITCH] LinkedIn security/checkpoint page detected! Halting session safely to protect your account.")
+                return True
+            body_low = (target.locator("body").inner_text(timeout=800) or "").lower()[:1500]
+            danger_cues = (
+                "unusual activity", "account has been restricted", "temporarily restricted",
+                "let's do a quick security check", "security verification", "verify you are human",
+                "complete this puzzle",
+            )
+            if any(cue in body_low for cue in danger_cues):
+                self.security_triggered = True
+                print("\n🛑 [SECURITY KILL SWITCH] Anti-bot / restriction notice detected! Halting session immediately without bypassing.")
+                return True
+        except Exception:
+            pass
+        return False
 
     def _load_applied_ids(self):
         """Loads previously applied job IDs from local disk."""
@@ -640,7 +670,9 @@ class JobApplier:
                 self._smart_handle_validation_errors(self.page, user_data, job_context=job_context)
                 if stuck_step_count >= 6:
                     try:
-                        self.page.screenshot(path="job-agent/data/last_stuck_form.png")
+                        fail_jid = (job_context or {}).get("job_id") or "last_stuck_form"
+                        fail_path = os.path.join(self.data_dir, "failures", f"{fail_jid}.png")
+                        self.page.screenshot(path=fail_path)
                     except:
                         pass
                     print("  🧠 Smart Decision: Form requires complex manual input. Discarding cleanly to keep hunt moving!")
@@ -902,6 +934,8 @@ class JobApplier:
             if self.page.is_closed():
                 print("ℹ️ Browser tab was closed. Stopping current search page.")
                 break
+            if self._check_security_kill_switch(self.page):
+                break
             if mode == "easy_only" and self.easy_apply_limit_reached:
                 print("⚠️ Daily Easy Apply limit reached — stopping Easy Apply scan cleanly to switch to External Apply.")
                 break
@@ -1124,12 +1158,18 @@ class JobApplier:
                         self.session_skipped_ids.add(str(jid))
                     continue
 
-                match_info = LocalAIBrain.score_job_match(title, company_name, job_desc)
+                match_info = score_job_match(title, company_name, job_desc)
                 match_score = match_info.get("score", 50)
                 match_decision = match_info.get("decision", "APPLY")
-                print(f"  🧠 [AI Match] Score: {match_score}/100 ({match_decision}) — {match_info.get('reason', '')}")
+                print(f"  🧠 [AI Intelligence] {explain_decision(match_info)}")
                 if match_decision == "SKIP":
-                    self.tracker.log_event(jid, "LinkedIn", company_name, title, status="skipped", match_score=match_score, decision="SKIP", notes=match_info.get("reason", ""))
+                    self.tracker.log_event(
+                        jid, "LinkedIn", company_name, title,
+                        status="skipped", match_score=match_score, decision="SKIP",
+                        reasons=match_info.get("reasons"),
+                        matched_skills=match_info.get("matched_skills"),
+                        missing_skills=match_info.get("missing_skills"),
+                    )
                     if jid != "unknown":
                         self.session_skipped_ids.add(str(jid))
                     continue
@@ -1142,15 +1182,14 @@ class JobApplier:
                     rec_names = ", ".join(r.get("name", "") for r in premium_insights["recruiters"])
                     print(f"  🤝 [PREMIUM] Hiring team found: {rec_names}")
 
-                # Dynamically choose the best resume unless locked to a specific user-requested resume
-                active_resume_path = resume_path
-                if self.resume_router and not self.lock_resume:
-                    chosen_path, resume_type = self.resume_router.get_resume_for_job(title, job_desc)
-                    if chosen_path:
-                        active_resume_path = chosen_path
-                    print(f"  📄 Target Resume: {resume_type}")
-                else:
-                    print(f"  📄 Target Resume (Locked): {os.path.basename(active_resume_path or '')}")
+                # Dynamically recommend the best verified resume + highlight projects
+                res_rec = recommend_resume(
+                    title, job_desc, resume_router=self.resume_router,
+                    lock_resume=self.lock_resume, default_resume=resume_path,
+                )
+                active_resume_path = res_rec.get("resume_path") or resume_path
+                rec_track = res_rec.get("track", "Default")
+                print(f"  📄 Target Resume: {rec_track} | Focus Projects: {', '.join(res_rec.get('highlighted_projects', []))}")
 
                 # Dynamically generate tailored cover letter for this specific job
                 job_user_data = dict(user_data) if user_data else {}
@@ -1179,6 +1218,11 @@ class JobApplier:
                     if direct_url and any(dom in direct_url.lower() for dom in ExternalATSApplier.SKIP_DOMAINS):
                         dom = urllib.parse.urlparse(direct_url).netloc or direct_url
                         print(f"    ⏭️ Skipping Workday/Enterprise login portal ({dom}) without opening tab.")
+                        if match_score >= 60:
+                            self.db.add_manual_queue(
+                                jid, company_name, title, direct_url, match_score,
+                                f"Enterprise ATS ({dom})", match_info.get("missing_skills"),
+                            )
                         if jid != "unknown":
                             self.session_skipped_ids.add(str(jid))
                         continue
@@ -1232,16 +1276,27 @@ class JobApplier:
                                 if premium_insights.get("recruiters"):
                                     rec_name = premium_insights["recruiters"][0].get("name", "")
                                     contacted = self.premium.handle_post_apply_outreach(
-                                        self.browser_context, premium_insights, title, company_name, job_desc
+                                        self.browser_context, premium_insights, title, company_name, job_desc,
+                                        match_score=match_score,
                                     )
                                 self.tracker.log_event(
                                     jid, "LinkedIn External ATS", company_name, title,
                                     url=direct_url or (ext_page.url if ext_page else ""),
                                     status="applied", match_score=match_score, decision=match_decision,
                                     resume_used=active_resume_path, recruiter_contacted=rec_name if contacted else "",
+                                    reasons=match_info.get("reasons"),
+                                    matched_skills=match_info.get("matched_skills"),
+                                    missing_skills=match_info.get("missing_skills"),
                                 )
                                 time.sleep(3)
                             else:
+                                if match_score >= 60:
+                                    self.db.add_manual_queue(
+                                        jid, company_name, title,
+                                        direct_url or (ext_page.url if ext_page else self.page.url),
+                                        match_score, f"External ATS ({ext_status})",
+                                        match_info.get("missing_skills"),
+                                    )
                                 if jid != "unknown":
                                     self.session_skipped_ids.add(str(jid))
                         else:
@@ -1279,6 +1334,7 @@ class JobApplier:
                     continue
 
                 job_context = {
+                    "job_id": jid,
                     "title": title,
                     "company": company_name,
                     "desc": job_desc,
@@ -1294,12 +1350,17 @@ class JobApplier:
                     if premium_insights.get("recruiters"):
                         rec_name = premium_insights["recruiters"][0].get("name", "")
                         contacted = self.premium.handle_post_apply_outreach(
-                            self.browser_context, premium_insights, title, company_name, job_desc
+                            self.browser_context, premium_insights, title, company_name, job_desc,
+                            match_score=match_score,
                         )
                     self.tracker.log_event(
                         jid, "LinkedIn Easy Apply", company_name, title,
+                        url=self.page.url,
                         status="applied", match_score=match_score, decision=match_decision,
                         resume_used=active_resume_path, recruiter_contacted=rec_name if contacted else "",
+                        reasons=match_info.get("reasons"),
+                        matched_skills=match_info.get("matched_skills"),
+                        missing_skills=match_info.get("missing_skills"),
                     )
                     print("  😴 Resting for 4 seconds...")
                     time.sleep(4)
@@ -1308,6 +1369,12 @@ class JobApplier:
                         self._dismiss_modal()
                         self._ensure_all_modals_closed()
                         break
+                    if match_score >= 70:
+                        self.db.add_manual_queue(
+                            jid, company_name, title, self.page.url, match_score,
+                            "Easy Apply form incomplete / custom validation",
+                            match_info.get("missing_skills"),
+                        )
                     print(f"  ⚠️ Form could not be auto-completed (custom questions). Discarding...")
                     self._dismiss_modal()
                     if jid != "unknown":

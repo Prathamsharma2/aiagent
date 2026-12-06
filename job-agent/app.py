@@ -11,59 +11,14 @@ from naukri_applier import NaukriApplier
 from wwr_applier import WWRApplier
 from cover_letter import CoverLetterGenerator
 from free_guard import FreeGuard
+from profile_loader import get_user_data_dict, load_profile
+from storage import JobDatabase
 
 def get_user_data(cover_letter="", resume_path=""):
     """
-    Returns authentic user data extracted directly from Pratham Sharma's Resume.
+    Returns authentic user data loaded from the Single Source of Truth (`profile.json`).
     """
-    return {
-        "name": "Pratham Sharma",
-        "first_name": "Pratham",
-        "last_name": "Sharma",
-        "email": "kkrpratham33@gmail.com",
-        "phone": "7988105180",
-        "country": "India",
-        "city": "Kurukshetra",
-        "state": "Haryana",
-        "postal_code": "136118",
-        "address": "Haryana, India",
-        "linkedin_url": "https://www.linkedin.com/in/prathamsharma2",
-        "github_url": "https://github.com/Prathamsharma2",
-        "portfolio_url": "https://github.com/Prathamsharma2",
-
-        # Education (from Resume: Chitkara University, B.E. Computer Science, 2023-2026, GPA 8.5)
-        "university": "Chitkara University",
-        "degree": "Bachelor of Engineering",
-        "field_of_study": "Computer Science",
-        "edu_start_year": "2023",
-        "edu_start_month": "May",
-        "edu_end_year": "2026",
-        "edu_end_month": "August",
-        "gpa": "8.5",
-
-        # Work Experience (from Resume: HastyGo / Best Deal / SkyBrisk)
-        "current_company": "HastyGo",
-        "current_title": "Software Engineer",
-        "ds_company": "SkyBrisk",
-        "ds_title": "Data Science Intern",
-        "work_start_year": "2025",
-        "work_start_month": "July",
-
-        # Experience Duration (Strictly 6 months; integer 1 for year inputs to avoid 'Invalid input' errors)
-        "experience": "6 months",
-        "experience_months": "6",
-        "experience_years": "1",
-
-        # Salary & Notice Period (Current: 0, Expected: 12 LPA / 1200000, Notice: 15 days)
-        "current_salary": "0",
-        "expected_salary": "1200000",
-        "expected_salary_lpa": "12",
-        "notice_period": "15",
-        "notice_period_days": "15",
-
-        "cover_letter": cover_letter,
-        "resume_path": resume_path,
-    }
+    return get_user_data_dict(cover_letter=cover_letter, resume_path=resume_path)
 
 
 def _launch_shared_chrome(session_dir):
@@ -267,6 +222,9 @@ def run_agent():
                 for job in linkedin_easy:
                     if applier.page and applier.page.is_closed():
                         break
+                    if applier.security_triggered:
+                        print("\n🛑 Security Kill Switch activated! Stopping Phase 1 cleanly.")
+                        break
                     if applier.easy_apply_limit_reached:
                         print("\n⚠️ Easy Apply daily limit reached! Automatically switching to Non-Easy Apply (External ATS) jobs...")
                         break
@@ -290,29 +248,33 @@ def run_agent():
                         print(f"❌ Error in LinkedIn Easy Apply loop: {e}")
 
             # Phase 2: Non-Easy Apply (External Company ATS)
-            print("\n" + "=" * 50)
-            print("🌐 PHASE 2: NON-EASY APPLY / EXTERNAL COMPANY ATS HUNT")
-            print("=" * 50)
-            for job in linkedin_ext:
-                if applier.page and applier.page.is_closed():
-                    break
-                if ext_applied >= 15:
-                    break
-                try:
-                    user_data["cover_letter"] = cl_gen.generate(job['title'], "Company", job['desc'])
-                    print(f"\n🌐 [LinkedIn External ATS] Hunting: {job['title']}...")
-                    new_applied = applier.apply_all_on_search_page(
-                        search_url=job['url'],
-                        resume_path=default_resume,
-                        user_data=user_data,
-                        max_apply_per_page=8,
-                        mode="external_only",
-                    )
-                    ext_applied += new_applied
-                    li_applied += new_applied
-                    total_applied += new_applied
-                except Exception as e:
-                    print(f"❌ Error in LinkedIn External ATS loop: {e}")
+            if not applier.security_triggered:
+                print("\n" + "=" * 50)
+                print("🌐 PHASE 2: NON-EASY APPLY / EXTERNAL COMPANY ATS HUNT")
+                print("=" * 50)
+                for job in linkedin_ext:
+                    if applier.page and applier.page.is_closed():
+                        break
+                    if applier.security_triggered:
+                        print("\n🛑 Security Kill Switch activated! Stopping Phase 2 cleanly.")
+                        break
+                    if ext_applied >= 15:
+                        break
+                    try:
+                        user_data["cover_letter"] = cl_gen.generate(job['title'], "Company", job['desc'])
+                        print(f"\n🌐 [LinkedIn External ATS] Hunting: {job['title']}...")
+                        new_applied = applier.apply_all_on_search_page(
+                            search_url=job['url'],
+                            resume_path=default_resume,
+                            user_data=user_data,
+                            max_apply_per_page=8,
+                            mode="external_only",
+                        )
+                        ext_applied += new_applied
+                        li_applied += new_applied
+                        total_applied += new_applied
+                    except Exception as e:
+                        print(f"❌ Error in LinkedIn External ATS loop: {e}")
         finally:
             applier.stop_session()
 
@@ -359,12 +321,16 @@ def run_agent():
             wwr.stop_session()
 
     # ==========================================
-    # SUMMARY
+    # SUMMARY + APPLICATION ANALYTICS
     # ==========================================
     print("\n" + "=" * 60)
     print(f"🏁 FINISHED HUNT: Total = {total_applied} (LinkedIn: {li_applied}, Naukri: {naukri_applied}, WWR: {wwr_applied})")
     print("🛡️ 100% Free Guarantee maintained. No paid services were accessed.")
     print("=" * 60)
+    JobDatabase().print_analytics_report()
 
 if __name__ == "__main__":
-    run_agent()
+    if any(a.lower() in ("--stats", "stats", "--analytics") for a in sys.argv[1:]):
+        JobDatabase().print_analytics_report()
+    else:
+        run_agent()
