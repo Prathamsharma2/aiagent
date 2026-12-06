@@ -23,6 +23,7 @@ class JobApplier:
         self.lock_resume = lock_resume
         self.allow_external = allow_external
         self.easy_apply_limit_reached = False
+        self.consecutive_ea_no_modal = 0
         self.cl_gen = cover_letter_gen or CoverLetterGenerator()
         self.resume_router = None if lock_resume else (resume_router or ResumeRouter())
 
@@ -460,36 +461,49 @@ class JobApplier:
 
     def _check_easy_apply_daily_limit(self) -> bool:
         """
-        Detects if LinkedIn is showing a daily Easy Apply submission limit banner/modal.
-        Sets self.easy_apply_limit_reached = True so the orchestrator can immediately
-        switch to Non-Easy Apply (External ATS) jobs.
+        Detects if LinkedIn is showing a daily Easy Apply submission limit banner, toast, or modal
+        (including modern SDUI details pane & curly apostrophes).
+        Sets self.easy_apply_limit_reached = True so the orchestrator immediately switches
+        to Non-Easy Apply (External ATS) jobs.
         """
         if self.easy_apply_limit_reached:
             return True
         limit_phrases = (
+            "easy apply limit",
             "easy apply application limit",
             "daily application limit",
             "application limit for today",
             "limit for today",
+            "today's easy apply",
             "reached your daily",
             "reached the daily",
             "daily limit for easy apply",
             "you've reached the easy apply",
             "you have reached the easy apply",
+            "limit daily submissions",
+            "prevent spam, we limit",
+            "apply again tomorrow",
+            "try again tomorrow",
+            "saved for tomorrow",
         )
         try:
             for sel in [
                 "div[role='dialog']",
+                "div[role='alert']",
+                "[role='status']",
                 ".artdeco-modal",
                 ".artdeco-toast-item",
                 ".artdeco-inline-feedback",
                 ".jobs-details__top-card",
                 ".jobs-s-apply",
+                ".jobs-details__main-content",
+                ".scaffold-layout__detail",
+                "main",
             ]:
                 for el in self.page.locator(sel).all()[:4]:
                     try:
                         if el.is_visible(timeout=100):
-                            txt = (el.inner_text() or "").lower()
+                            txt = (el.inner_text() or "").replace("\u2019", "'").replace("\u2018", "'").lower()[:3000]
                             if any(p in txt for p in limit_phrases):
                                 self.easy_apply_limit_reached = True
                                 print("\n⚠️ [DAILY LIMIT DETECTED] LinkedIn Easy Apply limit reached for today! Switching to Non-Easy Apply jobs...")
@@ -534,7 +548,12 @@ class JobApplier:
 
         if not modal_appeared:
             self._check_easy_apply_daily_limit()
+            self.consecutive_ea_no_modal += 1
+            if self.consecutive_ea_no_modal >= 3 and not self.easy_apply_limit_reached:
+                self.easy_apply_limit_reached = True
+                print("\n⚠️ [DAILY LIMIT / EA BLOCKED] Easy Apply failed to open 3x in a row — switching to Non-Easy Apply External jobs!")
             return False
+        self.consecutive_ea_no_modal = 0
 
         previous_dialog_text = ""
         stuck_step_count = 0
@@ -1088,6 +1107,8 @@ class JobApplier:
                             pass
 
                 if not ea_btn and not ext_btn:
+                    if self._check_easy_apply_daily_limit() and eff_mode == "easy_only":
+                        break
                     print(f"  ⏭️ Job #{idx+1}: '{title}' (ID: {jid}) does not have Easy Apply or External Apply. Skipping...")
                     continue
 

@@ -265,6 +265,8 @@ def run_agent():
             # Phase 1: Easy Apply until daily limit is hit or batch cap (20) reached
             if not start_external_only:
                 for job in linkedin_easy:
+                    if applier.page and applier.page.is_closed():
+                        break
                     if applier.easy_apply_limit_reached:
                         print("\n⚠️ Easy Apply daily limit reached! Automatically switching to Non-Easy Apply (External ATS) jobs...")
                         break
@@ -292,6 +294,8 @@ def run_agent():
             print("🌐 PHASE 2: NON-EASY APPLY / EXTERNAL COMPANY ATS HUNT")
             print("=" * 50)
             for job in linkedin_ext:
+                if applier.page and applier.page.is_closed():
+                    break
                 if ext_applied >= 15:
                     break
                 try:
