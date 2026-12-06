@@ -329,16 +329,22 @@ class LinkedInPremiumTools:
 
         # Optional free local/Gemini LLM synthesis when configured
         llm_prompt = (
-            f"Write a concise, respectful, high-signal LinkedIn message (4-5 sentences max, plain text, no placeholders) "
+            f"Write ONLY a short, crisp LinkedIn Direct Message (3-4 complete sentences max, NO 'Subject:' line, start with 'Hi {first_name},', end with '+91-7988105180') "
             f"to recruiter {first_name} at {info['company']} after applying for {info['clean_title']}.\n"
-            f"Key JD skills matched: {skills_str}.\n"
+            f"STRICT: Do NOT claim you worked at {info['company']}. Cite only verified facts below.\n"
+            f"Matched JD skills: {skills_str}.\n"
             f"Candidate verified proof: {info['proof']}\n"
-            f"Domain connection: {domain_sentence}\n"
-            f"Education: Chitkara University B.E. CS (May 2023 - Aug 2026, 8.5 GPA), Notice: 15 days, Phone: +91-7988105180."
+            f"Domain link: {domain_sentence}\n"
+            f"Education/Availability: Chitkara B.E. CS '26 (8.5 GPA), 15-day notice, Pratham Sharma | +91-7988105180."
         )
         llm_msg = QuestionAnswerer._ask_llm_if_available(llm_prompt)
-        if llm_msg and len(llm_msg) > 60 and "[" not in llm_msg:
-            return subject, llm_msg
+        if llm_msg:
+            llm_msg = re.sub(r'^Subject:.*?\n+', '', llm_msg.strip(), flags=re.IGNORECASE).strip()
+            # Ensure message ends cleanly at last complete sentence if long
+            if len(llm_msg) > 60 and "[" not in llm_msg and llm_msg[-1] in ".!0123456789":
+                if "pratham sharma" not in llm_msg.lower():
+                    llm_msg += "\n\nBest regards,\nPratham Sharma | +91-7988105180"
+                return subject, llm_msg
 
         body = (
             f"Hi {first_name},\n\n"

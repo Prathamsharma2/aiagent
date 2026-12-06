@@ -11,6 +11,7 @@ from free_guard import FreeGuard
 from question_answerer import QuestionAnswerer
 from linkedin_premium import LinkedInPremiumTools
 from external_ats_applier import ExternalATSApplier
+from ai_brain import LocalAIBrain, ApplicationTracker
 
 class JobApplier:
     def __init__(self, use_tor=False, cover_letter_gen=None, resume_router=None, lock_resume=False, allow_external=False):
@@ -29,6 +30,7 @@ class JobApplier:
         self.data_dir = os.path.join(script_dir, "data")
         os.makedirs(self.data_dir, exist_ok=True)
         self.premium = LinkedInPremiumTools(data_dir=self.data_dir)
+        self.tracker = ApplicationTracker(data_dir=self.data_dir)
         self.applied_file = os.path.join(self.data_dir, "applied_job_ids.json")
         self.applied_ids = self._load_applied_ids()
         self.session_skipped_ids = set()
@@ -414,10 +416,17 @@ class JobApplier:
                                 inp.select_option(index=1)
                             continue
                         q_text = self._extract_question_for_element(page, inp)
-                        is_num = (t == "number") or ("number" in (inp.get_attribute("inputmode") or ""))
+                        err_txt = (err.inner_text() or "").lower()
+                        is_num = (t == "number") or ("number" in (inp.get_attribute("inputmode") or "")) or ("valid number" in err_txt)
+                        ml_a = inp.get_attribute("maxlength")
+                        max_c = int(ml_a) if (ml_a and ml_a.isdigit()) else 0
+                        if not max_c:
+                            m_err_c = re.search(r'\b\d+\s*/\s*(\d+)\b', err_txt)
+                            if m_err_c:
+                                max_c = int(m_err_c.group(1))
                         ans = QuestionAnswerer.answer_text_or_textarea(
                             q_text, user_data, job_context=job_context,
-                            is_num=is_num, is_textarea=(tag == "textarea")
+                            is_num=is_num, is_textarea=(tag == "textarea"), max_chars=max_c
                         )
                         inp.fill("")
                         inp.fill(ans)
@@ -1089,6 +1098,17 @@ class JobApplier:
                 rel_jd_ok, rel_jd_reason = LinkedInPremiumTools.is_relevant_job(title, job_desc)
                 if not rel_jd_ok:
                     print(f"  🎯 [Premium Filter] Skipping '{title}': {rel_jd_reason}")
+                    self.tracker.log_event(jid, "LinkedIn", company_name, title, status="skipped", match_score=10, decision="SKIP", notes=rel_jd_reason)
+                    if jid != "unknown":
+                        self.session_skipped_ids.add(str(jid))
+                    continue
+
+                match_info = LocalAIBrain.score_job_match(title, company_name, job_desc)
+                match_score = match_info.get("score", 50)
+                match_decision = match_info.get("decision", "APPLY")
+                print(f"  🧠 [AI Match] Score: {match_score}/100 ({match_decision}) — {match_info.get('reason', '')}")
+                if match_decision == "SKIP":
+                    self.tracker.log_event(jid, "LinkedIn", company_name, title, status="skipped", match_score=match_score, decision="SKIP", notes=match_info.get("reason", ""))
                     if jid != "unknown":
                         self.session_skipped_ids.add(str(jid))
                     continue
@@ -1186,10 +1206,19 @@ class JobApplier:
                                     self.mark_job_applied(jid, title)
                                 applied_count += 1
                                 print(f"  ✅ Externally applied to '{title}' ({ext_status})! Total on this page: {applied_count}")
+                                contacted = False
+                                rec_name = ""
                                 if premium_insights.get("recruiters"):
-                                    self.premium.handle_post_apply_outreach(
+                                    rec_name = premium_insights["recruiters"][0].get("name", "")
+                                    contacted = self.premium.handle_post_apply_outreach(
                                         self.browser_context, premium_insights, title, company_name, job_desc
                                     )
+                                self.tracker.log_event(
+                                    jid, "LinkedIn External ATS", company_name, title,
+                                    url=direct_url or (ext_page.url if ext_page else ""),
+                                    status="applied", match_score=match_score, decision=match_decision,
+                                    resume_used=active_resume_path, recruiter_contacted=rec_name if contacted else "",
+                                )
                                 time.sleep(3)
                             else:
                                 if jid != "unknown":
@@ -1239,10 +1268,18 @@ class JobApplier:
                         self.mark_job_applied(jid, title)
                     applied_count += 1
                     print(f"  ✅ Applied to '{title}'! Total on this page: {applied_count}")
+                    contacted = False
+                    rec_name = ""
                     if premium_insights.get("recruiters"):
-                        self.premium.handle_post_apply_outreach(
+                        rec_name = premium_insights["recruiters"][0].get("name", "")
+                        contacted = self.premium.handle_post_apply_outreach(
                             self.browser_context, premium_insights, title, company_name, job_desc
                         )
+                    self.tracker.log_event(
+                        jid, "LinkedIn Easy Apply", company_name, title,
+                        status="applied", match_score=match_score, decision=match_decision,
+                        resume_used=active_resume_path, recruiter_contacted=rec_name if contacted else "",
+                    )
                     print("  😴 Resting for 4 seconds...")
                     time.sleep(4)
                 else:
@@ -1485,10 +1522,27 @@ class JobApplier:
                             print(f"  📞 Filled complete phone number: {phone_val}")
                         continue
 
-                    # Detect if field already has an error OR obviously wrong value (e.g. long text in a CTC field)
+                    # Extract maxlength or sibling "0/20" character-limit counter cleanly
+                    max_chars = 0
+                    try:
+                        ml_attr = inp.get_attribute("maxlength")
+                        if ml_attr and ml_attr.isdigit():
+                            max_chars = int(ml_attr)
+                        if not max_chars:
+                            cnt_txt = inp.evaluate("""el => {
+                                const c = el.closest('.fb-dash-form-element, .artdeco-text-input, fieldset');
+                                return c ? c.innerText : '';
+                            }""") or ""
+                            m_cnt = re.search(r'\b\d+\s*/\s*(\d+)\b', cnt_txt)
+                            if m_cnt:
+                                max_chars = int(m_cnt.group(1))
+                    except Exception:
+                        max_chars = 0
+
+                    # Detect if field already has an error OR obviously wrong value (e.g. long text in a CTC/20-char field)
                     is_invalid = (inp.get_attribute("aria-invalid") or "").lower() == "true"
-                    is_short_factual = any(w in q_lower for w in ["ctc", "salary", "notice", "years of", "cgpa", "gpa"]) and not QuestionAnswerer.is_open_ended_question(q_lower, is_textarea=is_textarea)
-                    has_wrong_long_val = is_short_factual and len(val.strip()) > 35
+                    is_short_factual = any(w in q_lower for w in ["ctc", "salary", "financial", "notice", "years of", "cgpa", "gpa"]) and not QuestionAnswerer.is_open_ended_question(q_lower, is_textarea=is_textarea)
+                    has_wrong_long_val = (is_short_factual and len(val.strip()) > 35) or (max_chars > 0 and len(val.strip()) > max_chars)
 
                     if val.strip() and not is_invalid and not has_wrong_long_val:
                         continue  # Already properly filled
@@ -1500,6 +1554,7 @@ class JobApplier:
                         is_num=is_num,
                         is_textarea=is_textarea,
                         is_date=is_date,
+                        max_chars=max_chars,
                     )
                     inp.fill("")
                     inp.fill(ans)

@@ -3,6 +3,7 @@ import re
 import json
 import datetime
 import urllib.request
+from ai_brain import LocalAIBrain
 
 
 class QuestionAnswerer:
@@ -51,48 +52,19 @@ class QuestionAnswerer:
 
     @classmethod
     def _get_local_ollama_model(cls):
-        """Checks once per run if a local free Ollama model is running on localhost:11434."""
-        if cls._ollama_model_checked:
-            return cls._ollama_model_name
-        cls._ollama_model_checked = True
-        try:
-            with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=0.5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                models = data.get("models") or []
-                if models:
-                    cls._ollama_model_name = models[0].get("name")
-        except Exception:
-            cls._ollama_model_name = None
-        return cls._ollama_model_name
+        """Checks once per run if a local free Ollama model is running on localhost:11434 (bypassing HTTP proxies)."""
+        return LocalAIBrain.get_ollama_model()
 
     @classmethod
     def _ask_llm_if_available(cls, prompt: str) -> str:
         """
         Optional 100% free local/user-key LLM reasoning for truly novel open-ended questions.
-        Returns None immediately if no local Ollama model or GEMINI_API_KEY is configured.
+        Routes through LocalAIBrain (ProxyHandler({}) so system proxy never blocks localhost Ollama).
         """
         # 1. Local Ollama (100% Free, private, zero API key)
-        ollama_model = cls._get_local_ollama_model()
-        if ollama_model:
-            try:
-                payload = json.dumps({
-                    "model": ollama_model,
-                    "prompt": prompt,
-                    "stream": False,
-                    "options": {"temperature": 0.3, "num_predict": 160}
-                }).encode("utf-8")
-                req = urllib.request.Request(
-                    "http://127.0.0.1:11434/api/generate",
-                    data=payload,
-                    headers={"Content-Type": "application/json"}
-                )
-                with urllib.request.urlopen(req, timeout=8) as r:
-                    res = json.loads(r.read().decode("utf-8"))
-                    txt = (res.get("response") or "").strip()
-                    if txt:
-                        return txt
-            except Exception:
-                pass
+        ollama_txt = LocalAIBrain.ask_ollama(prompt, max_tokens=240, temperature=0.2, timeout=12)
+        if ollama_txt:
+            return ollama_txt
 
         # 2. Gemini API if user provided GEMINI_API_KEY
         gemini_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
@@ -203,6 +175,7 @@ class QuestionAnswerer:
         is_textarea: bool = False,
         is_date: bool = False,
         platform: str = "LinkedIn",
+        max_chars: int = 0,
     ) -> str:
         """
         Returns the most accurate, thoughtful answer for ANY <input> or <textarea>.
@@ -312,15 +285,17 @@ class QuestionAnswerer:
 
         # 6. Open-ended descriptive questions (Job-Aware & Resume-Backed!)
         if cls.is_open_ended_question(q, is_textarea=is_textarea):
-            return cls._generate_meaningful_answer(q_clean, job_title, company_name, job_desc, user_data)
+            return cls._generate_meaningful_answer(q_clean, job_title, company_name, job_desc, user_data, max_chars=max_chars)
 
+        has_month = cls._has_any_word(q, ["month", "months"])
+        has_year = cls._has_any_word(q, ["year", "years"])
+        has_duration_cue = has_month or has_year or cls._has_any_word(q, ["how long", "how many"])
         if any(w in q for w in [
             "do you have exp", "do you have experience", "experience in ", "experience with "
-        ]) and not has_year and not has_month and not any(w in q for w in ["how many", "how long", "describe", "explain", "elaborate"]):
+        ]) and not has_duration_cue and not any(w in q for w in ["describe", "explain", "elaborate"]):
             if any(k in q for k in ["langchain", "langgraph", "rag", "llm", "genai", "agent", "ai", "ml", "python"]):
                 return "Yes — built LangChain, Pinecone, FastAPI RAG/automation pipelines (Nexora) and fine-tuned GenAI/LLM healthcare models at HastyGo."
             return "Yes — hands-on practical experience from Software Engineering at HastyGo and Data Science work at SkyBrisk."
-        has_duration_cue = cls._has_any_word(q, ["year", "years", "month", "months", "how long", "how many"])
         if not has_duration_cue and any(w in q for w in [
             "key skills", "top skills", "technical skills", "tech stack", "skills do you have", "primary skills",
             "list the primary", "primary technologies", "tools, platforms", "tools and technologies",
@@ -341,8 +316,6 @@ class QuestionAnswerer:
         if any(w in q for w in ["hours per week", "weekly hours", "hours a week"]):
             return "40"
 
-        has_month = cls._has_any_word(q, ["month", "months"])
-        has_year = cls._has_any_word(q, ["year", "years"])
         # Ambiguous combined field like "Total Work Experience: Years / Months" -> explicit string
         if has_year and has_month and not is_num and any(w in q for w in ["total work experience", "total experience", "work experience"]):
             return "0 Years 6 Months"
@@ -456,11 +429,19 @@ class QuestionAnswerer:
         if any(w in q for w in ["certification", "certifications", "certificate"]):
             return "Oracle Certified Generative AI Professional (OCI 2025), TATA GenAI Data Analytics, TATA Data Visualisation, Deloitte Data Analytics, JPMorgan Chase Software Engineering, LinkedIn Learning Career Skills in Data Analytics."
 
-        # 14. Smart Fallback for ANY unforeseen custom question (NEVER dump essays into short text inputs!)
+        # 14. Smart AI + Fallback for ANY unforeseen custom question (obeys max_chars & is_num!)
+        if LocalAIBrain.get_ollama_model() and (is_textarea or "?" in q_clean or len(q_clean.split()) >= 4):
+            ai_ans = LocalAIBrain.answer_screening_question(
+                q_clean, job_title, company_name, job_desc, max_chars=max_chars, is_num=is_num
+            )
+            if ai_ans:
+                return ai_ans
+
         if is_num:
             return "1"
-        if is_textarea:
-            return cls._generate_meaningful_answer(q_clean, job_title, company_name, job_desc, user_data)
+        if is_textarea and (not max_chars or max_chars > 40):
+            ans_txt = cls._generate_meaningful_answer(q_clean, job_title, company_name, job_desc, user_data)
+            return ans_txt[:max_chars].rsplit(" ", 1)[0].strip() if (max_chars and len(ans_txt) > max_chars) else ans_txt
         negative_yn_cues = [
             "convict", "felony", "criminal", "conflict of interest", "non-compete", "noncompete",
             "previously worked", "former employee", "worked for ", "worked with us", "relative",
@@ -470,16 +451,27 @@ class QuestionAnswerer:
             if any(neg in q for neg in negative_yn_cues):
                 return "No"
             return "Yes"
-        if "?" in q_clean and len(q_clean.split()) >= 6:
+        if "?" in q_clean and len(q_clean.split()) >= 6 and (not max_chars or max_chars > 40):
             return cls._generate_meaningful_answer(q_clean, job_title, company_name, job_desc, user_data)
         return ""
 
     @classmethod
-    def _generate_meaningful_answer(cls, question_text: str, job_title: str, company_name: str, job_desc: str, user_data: dict) -> str:
+    def _generate_meaningful_answer(cls, question_text: str, job_title: str, company_name: str, job_desc: str, user_data: dict, max_chars: int = 0) -> str:
         """
         Craft a meaningful, concise, job-aware response tailored to the exact question,
         the company, the job description, and Pratham Sharma's real resume.
+        Respects max_chars cleanly when specified.
         """
+        def _fit(text: str) -> str:
+            t = (text or "").strip()
+            if max_chars and max_chars > 0 and len(t) > max_chars:
+                sliced = t[:max_chars]
+                last_dot = max(sliced.rfind(". "), sliced.rfind("! "))
+                if last_dot >= 35:
+                    return sliced[:last_dot + 1].strip()
+                t = sliced.rsplit(" ", 1)[0].strip() or sliced
+            return t
+
         q = (question_text or "").lower()
         company = company_name.strip() if company_name and company_name.lower() not in ["company", "linkedin", "unknown company"] else "your team"
         matched_skills = cls.extract_matching_skills(question_text, job_title, job_desc)
@@ -487,26 +479,28 @@ class QuestionAnswerer:
 
         # Explicitly asks for a full cover letter
         if "cover letter" in q:
-            return user_data.get("cover_letter", "").strip() or (
+            return _fit(user_data.get("cover_letter", "").strip() or (
                 f"Dear Hiring Team at {company},\n\n"
                 f"I am excited to apply for the {job_title} role. With hands-on experience at HastyGo and SkyBrisk "
                 f"working across {skills_str}, I am eager to contribute measurable impact and am available on a 15-day notice period.\n\n"
                 f"Sincerely,\nPratham Sharma | 7988105180"
-            )
+            ))
 
         # Optional free local/Gemini LLM synthesis for truly bespoke questions
+        limit_hint = f" (under {max_chars} chars, 1-2 crisp complete sentences)" if (max_chars and max_chars > 0) else " (2 crisp complete sentences)"
         llm_prompt = (
-            f"Answer this job application screening question concisely (2-4 sentences, first person, factual, confident, no placeholders) "
-            f"using ONLY the candidate's verified details.\n"
-            f"Role: {job_title} at {company}\n"
-            f"Job Context: {(job_desc or '')[:700]}\n"
+            f"Answer this job application question concisely{limit_hint} as Pratham Sharma.\n"
+            f"STRICT TRUTHFULNESS: You are APPLYING to {company} (do NOT say you worked at {company}). "
+            f"Only cite verified experience at HastyGo, Best Deal, SkyBrisk, and Nexora (50% efficiency gain). No invented percentages.\n"
+            f"Target Role: {job_title} at {company}\n"
+            f"JD Context: {(job_desc or '')[:500]}\n"
             f"{cls.RESUME_SUMMARY}\n"
             f"Question: {question_text}\n"
             f"Answer:"
         )
         llm_ans = cls._ask_llm_if_available(llm_prompt)
         if llm_ans and len(llm_ans) > 15:
-            return llm_ans
+            return _fit(llm_ans)
 
         # Deterministic Deep Semantic Matching against Question + Job Description + Resume
         combined_jd = f"{question_text} {job_title} {job_desc}".lower()
@@ -556,45 +550,46 @@ class QuestionAnswerer:
             )
 
         article = "an" if job_title[:1].lower() in ("a", "e", "i", "o", "u") else "a"
+        role_ref = "this role" if job_title.lower() == "this role" else f"the {job_title} role"
 
         # Tailor opening directly to the intent of the question
         if any(w in q for w in ["why do you want", "why are you interested", "why " + company.lower(), "why this role", "why join", "what excites", "what interests"]):
-            return (
+            return _fit(
                 f"I am excited to join {company} as {article} {job_title} because the role directly aligns with my background "
                 f"in {skills_str}. {proof} I look forward to bringing this hands-on execution mindset to {company}'s projects."
             )
 
         if any(w in q for w in ["why should we hire", "good fit", "make you suitable", "strengths", "add value"]):
-            return (
+            return _fit(
                 f"I bring practical proficiency in {skills_str} backed by real production delivery. {proof} "
                 f"I adapt quickly to new engineering and analytical workflows, write clean maintainable code, and can join within 15 days."
             )
 
         if any(w in q for w in ["reason for", "looking for a change", "why leaving"]):
-            return (
+            return _fit(
                 f"I am seeking a full-time {job_title} opportunity at a growth-oriented organization like {company} where I can apply "
                 f"my skills in {skills_str} to solve larger, production-scale challenges."
             )
 
         if any(w in q for w in ["challenging", "challenge", "problem you solved", "difficult"]):
-            return (
+            return _fit(
                 f"A key challenge I solved was automating multi-step workflows and noisy real-world data processing using {skills_str}. "
                 f"{proof} By structuring clean pipelines and iterative evaluation, we achieved measurable gains in accuracy and 50% higher efficiency."
             )
 
         if any(w in q for w in ["project", "achievement", "built", "worked on", "proud"]):
-            return (
-                f"For the {job_title} role, a directly relevant highlight is my work using {skills_str}: {proof}"
+            return _fit(
+                f"For {role_ref}, a directly relevant highlight is my work using {skills_str}: {proof}"
             )
 
         if any(w in q for w in ["describe your", "experience with", "explain your", "how have you", "how do you", "how would you", "tell us about"]):
-            return (
+            return _fit(
                 f"I have hands-on experience applying {skills_str} in production environments. {proof} "
-                f"This directly prepares me to contribute to the {job_title} responsibilities at {company}."
+                f"This directly prepares me to contribute to {company}'s team."
             )
 
-        return (
-            f"For the {job_title} position at {company}, I bring practical skills in {skills_str}. {proof} "
+        return _fit(
+            f"For {role_ref} at {company}, I bring practical skills in {skills_str}. {proof} "
             f"I am completing my B.E. in Computer Science at Chitkara University (8.5 GPA) and am available within 15 days."
         )
 
@@ -772,7 +767,15 @@ class QuestionAnswerer:
             if o == "yes" or o.startswith("yes,") or o.startswith("yes ") or "authorized" in o or "i agree" in o or "i consent" in o:
                 return i
 
-        # 14. Last fallback: first non-placeholder option (skipping "None" if better choices exist)
+        # 14. AI reasoning on unfamiliar multiple-choice before generic fallback
+        jc = job_context or {}
+        ai_choice = LocalAIBrain.pick_best_option_ai(
+            q, option_texts, job_title=jc.get("title", ""), company_name=jc.get("company", "")
+        )
+        if ai_choice is not None:
+            return ai_choice
+
+        # Last fallback: first non-placeholder option (skipping "None" if better choices exist)
         for i, o in enumerate(opts_lower):
             if not _is_placeholder(o) and o != "none":
                 return i

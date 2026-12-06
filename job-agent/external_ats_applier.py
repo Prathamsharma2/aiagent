@@ -401,6 +401,8 @@ class ExternalATSApplier:
                 elif input_type == "tel":
                     ans = user_data.get("phone", "7988105180")
                 else:
+                    ml = inp.get_attribute("maxlength")
+                    ext_max = int(ml) if (ml and ml.isdigit()) else 0
                     ans = QuestionAnswerer.answer_text_or_textarea(
                         ctx,
                         user_data,
@@ -409,6 +411,7 @@ class ExternalATSApplier:
                         is_textarea=is_textarea,
                         is_date=(input_type == "date"),
                         platform="External ATS",
+                        max_chars=ext_max,
                     )
                 if not ans:
                     continue
