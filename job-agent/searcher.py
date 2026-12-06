@@ -36,11 +36,11 @@ class JobSearcher:
     # ==========================================
     # 1. LINKEDIN EASY APPLY + EXTERNAL (100% Free)
     # ==========================================
-    def _build_linkedin_jobs(self, role, location="India", count=25, time_filter="r604800", exp_filter="1,2,3", easy_apply_only=True):
+    def _build_linkedin_jobs(self, role, location="India", count=25, time_filter="r604800", exp_filter="1,2", easy_apply_only=True):
         """
         Build LinkedIn job URLs for a given role.
         - f_AL=true: Easy Apply (when easy_apply_only=True)
-        - f_E=1,2,3: Internship, Entry level, Associate (matches 6 months experience)
+        - f_E=1,2: Internship & Entry level (matches 6 months - 1 yr experience, filters out Senior roles)
         - f_TPR=r604800: Past 7 days (fresh listings for early applicant / Premium advantage)
         - geoId=102713980: India
         """

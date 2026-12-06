@@ -236,6 +236,10 @@ class ExternalATSApplier:
             "a:has-text('Apply now')",
             "button:has-text('Apply now')",
             "a:has-text('Apply for this position')",
+            "a:has-text('Start application')",
+            "button:has-text('Start application')",
+            "a:has-text('Continue to application')",
+            "button:has-text('Continue to application')",
             "button:has-text('I\\'m interested')",
             "a:has-text('I\\'m interested')",
             "button:has-text('Apply'):not(:has-text('Applied'))",
@@ -717,18 +721,25 @@ class ExternalATSApplier:
                 "application has been submitted",
                 "application submitted",
                 "application received",
+                "application sent",
+                "you have applied",
+                "already applied",
+                "applied successfully",
                 "successfully submitted",
                 "we have received your application",
                 "thanks for applying",
                 "your response has been recorded",
+                "we'll be in touch",
                 "confirmation",
             ]
             if any(p in combined_low for p in confirm_phrases) or any(k in post_url for k in ["confirm", "thank", "submitted", "success"]):
                 print(f"    🎉 External ATS Application submitted successfully ({domain})!")
                 return True, "submitted_external"
 
-            # If form disappeared completely and URL changed cleanly without error indicators
-            if post_url != pre_url.lower() and not ExternalATSApplier._has_application_form(scope) and "error" not in combined_low:
+            validation_errors = ("this field is required", "please fill", "is required", "please enter a valid", "invalid input")
+            has_val_err = any(ve in combined_low for ve in validation_errors)
+            # If form disappeared completely and URL changed cleanly without validation error indicators
+            if post_url != pre_url.lower() and not ExternalATSApplier._has_application_form(scope) and not has_val_err:
                 print(f"    🎉 External ATS Application completed ({domain})!")
                 return True, "submitted_external"
 

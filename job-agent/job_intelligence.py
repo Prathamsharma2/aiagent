@@ -110,11 +110,11 @@ def extract_job_requirements(job_title: str, job_desc: str = "") -> dict[str, An
         if re.search(pattern, combined, re.IGNORECASE):
             required_skills.append(label)
 
-    # Extract explicit years of experience requested
+    # Extract explicit years of experience requested (MUST mention experience/exp or technical stack)
     min_years = 0.0
     max_years = 0.0
     exp_matches = re.findall(
-        r"(\d+)\s*(?:\+|plus|to|-|–)?\s*(\d+)?\s*(?:years?|yrs?)\s*(?:of\s+)?(?:relevant\s+|work\s+|industry\s+|software\s+|hands-on\s+)?(?:experience|exp)?",
+        r"\b(\d{1,2})\s*(?:\+|plus|to|-|–)?\s*(\d{1,2})?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+|work\s+|industry\s+|professional\s+|practical\s+|hands-on\s+|software\s+|data\s+)?(?:experience|exp\b)",
         combined,
     )
     parsed_mins = []
@@ -126,13 +126,14 @@ def extract_job_requirements(job_title: str, job_desc: str = "") -> dict[str, An
     if parsed_mins:
         min_years = min(p[0] for p in parsed_mins)
         max_years = max(p[1] for p in parsed_mins)
-        # Prefer the minimum experience mentioned next to "minimum / at least / requires"
-        strict_m = re.search(
-            r"(?:minimum|at least|requires?|must have)\s+(\d+)\+?\s*(?:years?|yrs?)",
-            combined,
-        )
-        if strict_m:
-            min_years = max(min_years, int(strict_m.group(1)))
+        # Only raise min_years via strict phrase if JD didn't already list 0-1 / 0-2 yrs entry range
+        if min_years >= 2:
+            strict_m = re.search(
+                r"(?:minimum|at least|requires?|must have)\s+(\d{1,2})\+?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:[\w-]+\s+){0,3}(?:experience|exp\b)",
+                combined,
+            )
+            if strict_m:
+                min_years = max(min_years, int(strict_m.group(1)))
 
     # Work mode / location
     work_mode = "onsite"
@@ -141,10 +142,14 @@ def extract_job_requirements(job_title: str, job_desc: str = "") -> dict[str, An
     elif "hybrid" in combined:
         work_mode = "hybrid"
 
-    requires_phd = bool(re.search(r"\bph\.?d\b|\bdoctorate\b", combined))
+    mentions_bachelors = bool(re.search(r"\bbachelor|\bb\.?tech|\bb\.?e\.?\b|\bbs/ms|\bundergraduate", combined))
+    mentions_phd_optional = bool(re.search(r"(?:or|/|ms/)\s*ph\.?d|\bph\.?d\s*(?:preferred|plus|nice to have|optional|or equivalent)", combined))
+    requires_phd = bool(
+        re.search(r"(?:must have|requires?|required|mandatory|only)\s+(?:a\s+)?(?:ph\.?d|doctorate)", combined)
+    ) and not mentions_bachelors and not mentions_phd_optional
     requires_masters_strict = bool(
         re.search(r"(?:must have|required|only)\s+(?:a\s+)?(?:master'?s|m\.?tech|mca|mba)", combined)
-    )
+    ) and not mentions_bachelors
     us_only = any(p in combined for p in US_ONLY_PHRASES)
 
     return {
