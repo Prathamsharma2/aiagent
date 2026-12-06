@@ -229,7 +229,7 @@ def run_agent():
         print("=" * 50)
         applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=(track != "all"), allow_external=True)
         linkedin_easy = searcher.search_jobs_for_roles(all_target_roles[:6], location="India", count_per_role=25, platform="linkedin", easy_apply_only=True)
-        linkedin_ext = searcher.search_jobs_for_roles(all_target_roles[:6], location="India", count_per_role=50, platform="linkedin", easy_apply_only=False)
+        linkedin_ext = searcher.search_jobs_for_roles(all_target_roles[:6], location="India", count_per_role=75, platform="linkedin", easy_apply_only=False)
         easy_applied = 0
         ext_applied = 0
         try:

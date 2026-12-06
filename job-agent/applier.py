@@ -503,7 +503,8 @@ class JobApplier:
             return True
         limit_phrases = (
             "easy apply limit",
-            "easy apply application limit",
+            "submission limit",
+            "daily limit",
             "daily application limit",
             "daily submission limit",
             "application limit for today",
@@ -517,30 +518,34 @@ class JobApplier:
             "you've reached the easy apply",
             "you have reached the easy apply",
             "maximum number of easy apply",
-            "exceeded the daily limit",
+            "maximum daily",
+            "exceeded the daily",
             "limit daily submissions",
             "we limit daily",
             "prevent spam, we limit",
+            "too many applications",
             "apply again tomorrow",
+            "apply tomorrow",
             "try again tomorrow",
+            "come back tomorrow",
             "save this job and apply tomorrow",
             "saved for tomorrow",
+            "limit reached",
         )
         try:
             for sel in [
                 "div[role='dialog']",
                 "div[role='alert']",
                 "[role='status']",
+                "[data-test-toast]",
+                ".artdeco-toast-item__message",
                 ".artdeco-modal",
                 ".artdeco-toast-item",
                 ".artdeco-inline-feedback",
                 ".jobs-details__top-card",
                 ".jobs-s-apply",
-                ".jobs-details__main-content",
-                ".scaffold-layout__detail",
-                "main",
             ]:
-                for el in self.page.locator(sel).all()[:6]:
+                for el in self.page.locator(sel).all()[:8]:
                     try:
                         if el.is_visible(timeout=100):
                             txt = (el.inner_text() or "").replace("\u2019", "'").replace("\u2018", "'").lower()[:3000]
@@ -551,6 +556,16 @@ class JobApplier:
                                 return True
                     except Exception:
                         pass
+            # Also check the top header area of the detail pane (first 900 chars, above JD)
+            try:
+                detail_head = (self.page.locator(".scaffold-layout__detail, .jobs-details__main-content").first.inner_text(timeout=120) or "").replace("\u2019", "'").lower()[:900]
+                if any(p in detail_head for p in limit_phrases):
+                    self.easy_apply_limit_reached = True
+                    self.db.mark_easy_apply_limit_today()
+                    print("\n⚠️ [DAILY LIMIT DETECTED] LinkedIn Easy Apply limit notice in detail pane! Switching to Non-Easy Apply jobs...")
+                    return True
+            except Exception:
+                pass
             # Also check if Easy Apply button itself is disabled due to daily limit
             disabled_ea = self.page.locator("button[disabled]:has-text('Easy Apply'), button[aria-disabled='true']:has-text('Easy Apply')").first
             if disabled_ea.is_visible(timeout=100):
@@ -569,38 +584,34 @@ class JobApplier:
         """
         modal_appeared = False
         for _ in range(10):
+            if self._check_easy_apply_daily_limit():
+                self._dismiss_modal()
+                return False
             for modal_sel in [
                 ".jobs-easy-apply-content",
                 ".jobs-easy-apply-modal",
-                "[data-test-modal]",
-                ".artdeco-modal__content",
-                ".artdeco-modal",
-                "div[role='dialog']",
-                "button[aria-label*='Submit']",
-                "button:has-text('Submit application')",
-                "button[aria-label*='Review']",
-                "button:has-text('Review')",
-                "button[aria-label*='Continue']",
-                "button:has-text('Next')",
-                "footer button",
+                "[data-test-modal-id='easy-apply-modal']",
+                "div.jobs-apply-form",
+                ".artdeco-modal:has(button[aria-label*='Submit' i], button[aria-label*='Review' i], button[aria-label*='Continue' i], button:has-text('Next'), button:has-text('Submit application'))",
+                "div[role='dialog']:has(button[aria-label*='Submit' i], button[aria-label*='Review' i], button[aria-label*='Continue' i], button:has-text('Next'), button:has-text('Submit application'))",
             ]:
                 try:
-                    if self.page.locator(modal_sel).first.is_visible(timeout=250):
+                    if self.page.locator(modal_sel).first.is_visible(timeout=200):
                         modal_appeared = True
                         break
                 except:
                     pass
             if modal_appeared:
                 break
-            time.sleep(0.5)
+            time.sleep(0.4)
 
         if not modal_appeared:
             self._check_easy_apply_daily_limit()
             self.consecutive_ea_no_modal += 1
-            if self.consecutive_ea_no_modal >= 3 and not self.easy_apply_limit_reached:
+            if self.consecutive_ea_no_modal >= 2 and not self.easy_apply_limit_reached:
                 self.easy_apply_limit_reached = True
                 self.db.mark_easy_apply_limit_today()
-                print("\n⚠️ [DAILY LIMIT / EA BLOCKED] Easy Apply failed to open 3x in a row — switching to Non-Easy Apply External jobs!")
+                print("\n⚠️ [DAILY LIMIT / EA BLOCKED] Easy Apply modal did not open 2x in a row — switching to Non-Easy Apply External jobs!")
             return False
         self.consecutive_ea_no_modal = 0
 
@@ -623,26 +634,21 @@ class JobApplier:
                 self._dismiss_modal()
                 return False
 
-            # Check if form/modal is still active
+            # Check if Easy Apply modal/form is still active (STRICTLY scoped to modal containers)
             form_active = False
             for active_sel in [
-                "button[aria-label*='Submit']",
-                "button:has-text('Submit application')",
-                "button:has-text('Submit')",
-                "button[aria-label*='Review']",
-                "button:has-text('Review')",
-                "button[aria-label*='Continue']",
-                "button[aria-label*='Next']",
-                "button:has-text('Next')",
-                "button:has-text('Done')",
                 ".jobs-easy-apply-content",
                 ".jobs-easy-apply-modal",
-                "div[role='dialog']",
-                "[data-test-modal]",
-                ".artdeco-modal",
-                "footer button.artdeco-button--primary",
+                "[data-test-modal-id='easy-apply-modal']",
+                "div.jobs-apply-form",
                 ".jobs-easy-apply-footer",
-                "div.jobs-apply-form"
+                ".artdeco-modal button[aria-label*='Submit' i]",
+                ".artdeco-modal button[aria-label*='Review' i]",
+                ".artdeco-modal button:has-text('Next')",
+                "div[role='dialog'] button[aria-label*='Submit' i]",
+                "div[role='dialog'] button[aria-label*='Review' i]",
+                "div[role='dialog'] button:has-text('Next')",
+                "div[role='dialog'] button:has-text('Done')",
             ]:
                 try:
                     if self.page.locator(active_sel).first.is_visible(timeout=150):
@@ -1118,7 +1124,7 @@ class JobApplier:
                 if eff_mode == "external_only":
                     try:
                         has_ea_btn = self.page.locator(
-                            "[aria-label*='Easy Apply to this job'], .jobs-apply-button--top-card button:has-text('Easy Apply'), .jobs-s-apply button:has-text('Easy Apply')"
+                            "[aria-label*='Easy Apply' i], .jobs-apply-button--top-card button:has-text('Easy Apply'), .jobs-apply-button--top-card a:has-text('Easy Apply'), .jobs-s-apply button:has-text('Easy Apply'), .jobs-s-apply a:has-text('Easy Apply')"
                         ).first.is_visible(timeout=200)
                         if has_ea_btn:
                             print(f"  ⏭️ Job #{idx+1}: '{title}' (ID: {jid}) is Easy Apply — skipping in External ATS mode.")
@@ -1386,10 +1392,12 @@ class JobApplier:
                     print("  😴 Resting for 4 seconds...")
                     time.sleep(4)
                 else:
-                    if self.easy_apply_limit_reached and eff_mode == "easy_only":
+                    if self.easy_apply_limit_reached:
                         self._dismiss_modal()
                         self._ensure_all_modals_closed()
-                        break
+                        if eff_mode == "easy_only":
+                            break
+                        continue
                     if match_score >= 70:
                         self.db.add_manual_queue(
                             jid, company_name, title, self.page.url, match_score,
