@@ -182,78 +182,173 @@ class LinkedInPremiumTools:
         return t.strip()
 
     @staticmethod
-    def build_outreach_note(recruiter_name: str, job_title: str, company_name: str, job_desc: str = "") -> str:
+    def _analyze_job_for_outreach(job_title: str, company_name: str, job_desc: str = "") -> dict:
         """
-        Builds a high-impact, domain-tailored <= 295 char LinkedIn Premium connection note
-        highlighting real achievements (HastyGo, SkyBrisk, 50% efficiency gain) and 15-day notice.
+        Deeply analyzes the job title and description to match Pratham's exact relevant
+        tech stack, domain experience, and achievements from Pratham_Sharma_Resume_Gaps_Reduced.pdf.
         """
         clean_title = LinkedInPremiumTools.clean_job_title(job_title)
-        first_name = (recruiter_name or "there").split()[0]
-        company = company_name.strip() if company_name and company_name.lower() not in ("company", "linkedin") else "your team"
-        matched = QuestionAnswerer.extract_matching_skills(clean_title, clean_title, job_desc)
-        skills_str = ", ".join(matched[:3])
-        combined = f"{clean_title} {job_desc}".lower()
+        company = company_name.strip() if company_name and company_name.lower() not in ("company", "linkedin", "unknown company") else "your team"
+        combined = f"{clean_title} {job_desc or ''}".lower()
 
-        if any(k in combined for k in ["ai", "ml", "genai", "llm", "computer vision", "nlp", "machine learning"]):
-            note = (
-                f"Hi {first_name}, applied for {clean_title} at {company}! "
-                f"Built production AI & ML pipelines ({skills_str}) at HastyGo & SkyBrisk, "
-                f"boosting workflow efficiency by 50%. Available in 15 days—would love to connect & share how I can add value!"
+        resume_tech = [
+            ("Python", ["python"]),
+            ("SQL", ["sql", "mysql"]),
+            ("PostgreSQL", ["postgresql", "postgres"]),
+            ("PyTorch", ["pytorch"]),
+            ("TensorFlow", ["tensorflow"]),
+            ("Scikit-learn", ["scikit-learn", "sklearn", "scikit"]),
+            ("Pandas", ["pandas"]),
+            ("NumPy", ["numpy"]),
+            ("LangChain", ["langchain", "langgraph"]),
+            ("Hugging Face", ["hugging face", "huggingface", "transformers"]),
+            ("OpenCV", ["opencv"]),
+            ("NLP", ["nlp", "natural language"]),
+            ("Computer Vision", ["computer vision"]),
+            ("Generative AI / LLMs", ["genai", "generative ai", "llm", "rag", "agentic"]),
+            ("Power BI", ["power bi", "powerbi"]),
+            ("Tableau", ["tableau"]),
+            ("FastAPI", ["fastapi"]),
+            ("Django", ["django"]),
+            ("Flask", ["flask"]),
+            ("React.js", ["react"]),
+            ("Next.js", ["next.js", "nextjs"]),
+            ("Node.js", ["node.js", "nodejs"]),
+            ("Supabase", ["supabase"]),
+            ("MongoDB", ["mongodb"]),
+            ("n8n", ["n8n"]),
+        ]
+        matched_skills = [label for label, aliases in resume_tech if any(a in combined for a in aliases)]
+        if not matched_skills:
+            if any(k in combined for k in ["data", "analyst", "analytics", "bi"]):
+                matched_skills = ["Python", "SQL", "Pandas", "Power BI", "Scikit-learn"]
+            elif any(k in combined for k in ["ai", "ml", "machine learning", "scientist", "llm"]):
+                matched_skills = ["Python", "PyTorch", "TensorFlow", "Scikit-learn", "LangChain"]
+            else:
+                matched_skills = ["Python", "FastAPI", "Django", "React.js", "SQL"]
+
+        # Choose track-specific focus & proof from Pratham's verified resume
+        is_genai = any(k in combined for k in ["genai", "generative ai", "llm", "rag", "langchain", "agentic", "prompt"])
+        is_cv = any(k in combined for k in ["computer vision", "opencv", "image processing", "object detection"])
+        is_analytics = any(k in combined for k in ["analyst", "analytics", "power bi", "powerbi", "tableau", "dashboard", "reporting", "bi ", "mis", "excel", "etl"])
+        is_ml = any(k in combined for k in ["data scientist", "machine learning", "deep learning", "ml ", "predictive", "forecasting", "pytorch", "tensorflow", "scikit"])
+
+        if is_genai:
+            focus = "Generative AI, LLM workflows, and agentic pipelines"
+            proof = (
+                "At HastyGo, I built a GenAI medical assistant for patient insights and fine-tuned LLMs & ML models on "
+                "real healthcare datasets, and also created the Nexora AI Automation Suite (LangChain, Pinecone, FastAPI) "
+                "achieving a 50% workflow efficiency gain alongside my OCI 2025 Generative AI Professional certification."
             )
-        elif any(k in combined for k in ["data", "analyst", "analytics", "bi", "sql"]):
-            note = (
-                f"Hi {first_name}, applied for {clean_title} at {company}! "
-                f"With hands-on {skills_str}, EDA & predictive modeling from SkyBrisk & HastyGo (Chitkara B.E. CS '26, 15-day notice), "
-                f"I'd love to connect & drive data impact for your team!"
+            short_hook = "Built a GenAI assistant & fine-tuned LLMs at HastyGo + Nexora (50% efficiency gain, OCI GenAI Certified)"
+        elif is_cv:
+            focus = "Computer Vision and deep learning models"
+            proof = (
+                "I bring hands-on experience building ML & vision models with OpenCV, PyTorch, and TensorFlow across "
+                "HastyGo and SkyBrisk, translating real datasets into reliable production pipelines."
             )
+            short_hook = "Built production ML & vision workflows at HastyGo & SkyBrisk"
+        elif is_analytics and not is_ml:
+            focus = "data cleaning, SQL/EDA analytics, and actionable BI reporting"
+            proof = (
+                "During my Data Science Internship at SkyBrisk, I performed end-to-end preprocessing, cleaning, and EDA "
+                "using Python, Pandas, NumPy, and SQL and turned findings into decision-ready visualizations & reports "
+                "(backed by Deloitte Data Analytics, TATA Data Visualisation, and LinkedIn Learning Data Analytics)."
+            )
+            short_hook = "Hands-on EDA, SQL & BI reporting from SkyBrisk + Deloitte/TATA Data Analytics"
+        elif is_ml:
+            focus = "machine learning, EDA, and predictive modeling"
+            proof = (
+                "At SkyBrisk (Data Science Intern) and HastyGo (Software Engineer), I built ML prediction and pattern "
+                "recognition pipelines using Python, Pandas, NumPy, Scikit-learn, and PyTorch/TensorFlow on real-world datasets."
+            )
+            short_hook = "Built real-world ML & predictive models at SkyBrisk & HastyGo"
         else:
-            note = (
-                f"Hi {first_name}, applied for {clean_title} at {company}! "
-                f"Built scalable {skills_str} systems & AI automation at HastyGo & SkyBrisk "
-                f"(8.5 GPA, 15-day notice). Would love to connect & contribute to {company}!"
+            focus = "scalable backend APIs, full-stack engineering, and AI automation"
+            proof = (
+                "As Software Engineer at HastyGo and Founder at Best Deal, plus projects like Quikry (Python/Django, Node.js) "
+                "and the AI Transport Management System (Electron.js, React, Python, Supabase — 60+ features), I ship end-to-end systems."
             )
+            short_hook = "Shipped full-stack Python/React & AI systems at HastyGo, Best Deal & Quikry"
 
+        # Detect specific industry/domain nuance from JD text
+        domain_line = ""
+        jd_head = (job_desc or "")[:2500].lower()
+        if any(d in jd_head for d in ["healthcare", "medical", "patient", "clinical", "health"]):
+            domain_line = "Your healthcare focus closely matches my work building a GenAI patient-insights assistant at HastyGo."
+        elif any(d in jd_head for d in ["logistics", "transport", "fleet", "supply chain", "delivery"]):
+            domain_line = "Your logistics & route-optimization domain aligns with Quikry and my AI Transport Management platform (60+ features)."
+        elif any(d in jd_head for d in ["automation", "agent", "workflow"]):
+            domain_line = "Your emphasis on AI workflow automation aligns directly with my Nexora automation suite and n8n/AI agent builds."
+        elif any(d in jd_head for d in ["fintech", "finance", "banking", "risk", "credit"]):
+            domain_line = "My TATA GenAI Data Analytics delinquency-prediction work aligns well with data-driven financial modeling."
+
+        return {
+            "clean_title": clean_title,
+            "company": company,
+            "matched_skills": matched_skills,
+            "focus": focus,
+            "proof": proof,
+            "short_hook": short_hook,
+            "domain_line": domain_line,
+        }
+
+    @staticmethod
+    def build_outreach_note(recruiter_name: str, job_title: str, company_name: str, job_desc: str = "") -> str:
+        """
+        Builds a concise (<= 295 chars), JD-analyzed LinkedIn Premium connection note.
+        """
+        info = LinkedInPremiumTools._analyze_job_for_outreach(job_title, company_name, job_desc)
+        first_name = (recruiter_name or "there").split()[0]
+        skills_str = ", ".join(info["matched_skills"][:3])
+
+        note = (
+            f"Hi {first_name}, applied for {info['clean_title']} at {info['company']}! "
+            f"{info['short_hook']} ({skills_str}; 15-day notice). Would love to connect!"
+        )
         if len(note) > 295:
             note = (
-                f"Hi {first_name}, applied for {clean_title} at {company}! "
-                f"Built real-world {skills_str} systems at HastyGo & SkyBrisk (15-day notice). "
-                f"Excited to connect & add value to your team!"
+                f"Hi {first_name}, applied for {info['clean_title']} at {info['company']}! "
+                f"Hands-on with {skills_str} at HastyGo & SkyBrisk (B.E. CS '26, 15-day notice). Let's connect!"
             )
         return note[:295]
 
     @staticmethod
     def build_recruiter_dm(recruiter_name: str, job_title: str, company_name: str, job_desc: str = "") -> tuple[str, str]:
         """
-        Builds a warm, high-impact (subject, message_body) for direct LinkedIn messaging
-        after applying to a job. Highlights real verified skills & 15-day notice.
+        Analyzes the job title and description to generate a personalized, thoughtful
+        (subject, message_body) tailored specifically to the role's requirements.
         """
-        clean_title = LinkedInPremiumTools.clean_job_title(job_title)
+        info = LinkedInPremiumTools._analyze_job_for_outreach(job_title, company_name, job_desc)
         first_name = (recruiter_name or "there").split()[0]
-        company = company_name.strip() if company_name and company_name.lower() not in ("company", "linkedin") else "your team"
-        matched = QuestionAnswerer.extract_matching_skills(clean_title, clean_title, job_desc)
-        skills_str = ", ".join(matched[:4])
-        combined = f"{clean_title} {job_desc}".lower()
+        skills_str = ", ".join(info["matched_skills"][:5])
 
-        subject = f"Application for {clean_title} at {company} - Pratham Sharma"[:190]
+        subject = f"Application: {info['clean_title']} at {info['company']} ({', '.join(info['matched_skills'][:3])})"[:190]
 
-        if any(k in combined for k in ["data", "analyst", "scientist", "ml", "ai", "genai", "llm", "machine learning"]):
-            body = (
-                f"Hi {first_name},\n\n"
-                f"I just applied for the {clean_title} role at {company} and wanted to reach out directly. "
-                f"I am pursuing my B.E. in CS (Chitkara University '26, 8.5 GPA) with hands-on experience building "
-                f"GenAI/LLM and ML pipelines ({skills_str}) at HastyGo and Data Science / EDA workflows at SkyBrisk, "
-                f"plus OCI 2025 Generative AI Professional certification.\n\n"
-                f"I can join within 15 days and would welcome a quick chat about how I can contribute to {company}!\n\n"
-                f"Best regards,\nPratham Sharma | +91-7988105180"
-            )
-        else:
-            body = (
-                f"Hi {first_name},\n\n"
-                f"I just applied for the {clean_title} opening at {company} and wanted to connect directly. "
-                f"With hands-on software engineering & AI automation experience ({skills_str}) at HastyGo, Best Deal, "
-                f"and SkyBrisk (8.5 GPA, 15-day notice), I'd love the opportunity to contribute to your engineering team.\n\n"
-                f"Best regards,\nPratham Sharma | +91-7988105180"
-            )
+        domain_sentence = f" {info['domain_line']}" if info["domain_line"] else ""
+
+        # Optional free local/Gemini LLM synthesis when configured
+        llm_prompt = (
+            f"Write a concise, respectful, high-signal LinkedIn message (4-5 sentences max, plain text, no placeholders) "
+            f"to recruiter {first_name} at {info['company']} after applying for {info['clean_title']}.\n"
+            f"Key JD skills matched: {skills_str}.\n"
+            f"Candidate verified proof: {info['proof']}\n"
+            f"Domain connection: {domain_sentence}\n"
+            f"Education: Chitkara University B.E. CS (May 2023 - Aug 2026, 8.5 GPA), Notice: 15 days, Phone: +91-7988105180."
+        )
+        llm_msg = QuestionAnswerer._ask_llm_if_available(llm_prompt)
+        if llm_msg and len(llm_msg) > 60 and "[" not in llm_msg:
+            return subject, llm_msg
+
+        body = (
+            f"Hi {first_name},\n\n"
+            f"I just applied for the {info['clean_title']} position at {info['company']} after reviewing the role's focus on "
+            f"{info['focus']} ({skills_str}).{domain_sentence}\n\n"
+            f"{info['proof']}\n\n"
+            f"I am completing my B.E. in Computer Science at Chitkara University (8.5 GPA) and can join within 15 days. "
+            f"Would appreciate connecting or sharing how I can add immediate value to {info['company']}!\n\n"
+            f"Best regards,\nPratham Sharma | +91-7988105180"
+        )
         return subject, body
 
     def _send_connection_request(self, rec_page, top_sec, rec_name: str, company_name: str, note: str) -> str:
