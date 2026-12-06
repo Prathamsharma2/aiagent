@@ -614,7 +614,7 @@ class LinkedInPremiumTools:
             rec_page.goto(profile_url, timeout=20000, wait_until="domcontentloaded")
             rec_page.wait_for_timeout(2500)
 
-            top_sec = rec_page.locator("main section").first
+            top_sec = rec_page.locator("main section:has(h1), main section.artdeco-card, main section").first
 
             # Step 1: Connect + Personalized Note
             conn_res = self._send_connection_request(rec_page, top_sec, rec_name, company_name, note)

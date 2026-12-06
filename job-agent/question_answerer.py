@@ -168,6 +168,7 @@ class QuestionAnswerer:
         """
         short_factual_cues = [
             "ctc", "salary", "compensation", "package", "remuneration", "stipend",
+            "financial expectation", "financial expectations", "monthly gross",
             "notice period", "notice", "phone", "mobile", "email", "linkedin",
             "github", "portfolio", "website", "postal", "zip", "pin code",
             "cgpa", "gpa", "percentage", "graduation year", "university", "college",
@@ -242,14 +243,20 @@ class QuestionAnswerer:
         ):
             return user_data.get("name", "Pratham Sharma")
 
-        # 3. Salary / CTC / Compensation (CRITICAL: Check BEFORE cover letter / open-ended!)
-        if any(w in q for w in ["salary", "ctc", "lpa", "package", "compensation", "remuneration", "pay", "stipend", "earnings"]):
+        # 3. Salary / CTC / Compensation / Financial Expectations (CRITICAL: Check BEFORE cover letter / open-ended!)
+        if any(w in q for w in [
+            "salary", "ctc", "lpa", "package", "compensation", "remuneration", "pay", "stipend",
+            "earnings", "financial expectation", "financial expectations", "monthly gross"
+        ]):
             is_current = any(w in q for w in ["current", "present", "existing", "drawn", "fixed", "last", "previous"])
             is_lpa = any(w in q for w in ["lpa", "lakh", "lac", "lakhs", "lacs"])
+            is_monthly = any(w in q for w in ["monthly", "per month", "p.m", "/month"])
             if is_current:
                 return user_data.get("current_salary", "0")
             if is_lpa:
                 return user_data.get("expected_salary_lpa", "12")
+            if is_monthly:
+                return "100000"
             return user_data.get("expected_salary", "1200000")
 
         # 4. Combined multi-part Education summary OR Graduation Years / Employer Join Year!
