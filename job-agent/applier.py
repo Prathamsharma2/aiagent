@@ -594,8 +594,12 @@ class JobApplier:
                 ".jobs-easy-apply-modal",
                 "[data-test-modal-id='easy-apply-modal']",
                 "div.jobs-apply-form",
-                ".artdeco-modal:has(button[aria-label*='Submit' i], button[aria-label*='Review' i], button[aria-label*='Continue' i], button:has-text('Next'), button:has-text('Submit application'))",
-                "div[role='dialog']:has(button[aria-label*='Submit' i], button[aria-label*='Review' i], button[aria-label*='Continue' i], button:has-text('Next'), button:has-text('Submit application'))",
+                ".artdeco-modal:has-text('Apply to')",
+                "div[role='dialog']:has-text('Apply to')",
+                "div[role='dialog']:has-text('Mobile phone')",
+                "div[role='dialog']:has-text('Email address')",
+                ".artdeco-modal:has(button[aria-label*='Submit' i], button[aria-label*='Review' i], button[aria-label*='Continue' i], button:has-text('Next'), button:has-text('Continue'), button:has-text('Submit'))",
+                "div[role='dialog']:has(button[aria-label*='Submit' i], button[aria-label*='Review' i], button[aria-label*='Continue' i], button:has-text('Next'), button:has-text('Continue'), button:has-text('Submit'))",
             ]:
                 try:
                     if self.page.locator(modal_sel).first.is_visible(timeout=200):
@@ -646,9 +650,13 @@ class JobApplier:
                 ".jobs-easy-apply-footer",
                 ".artdeco-modal button[aria-label*='Submit' i]",
                 ".artdeco-modal button[aria-label*='Review' i]",
+                ".artdeco-modal button:has-text('Submit')",
+                ".artdeco-modal button:has-text('Continue')",
                 ".artdeco-modal button:has-text('Next')",
                 "div[role='dialog'] button[aria-label*='Submit' i]",
                 "div[role='dialog'] button[aria-label*='Review' i]",
+                "div[role='dialog'] button:has-text('Submit')",
+                "div[role='dialog'] button:has-text('Continue')",
                 "div[role='dialog'] button:has-text('Next')",
                 "div[role='dialog'] button:has-text('Done')",
             ]:
@@ -1096,7 +1104,11 @@ class JobApplier:
                 if eff_mode != "external_only":
                     for _ in range(8):
                         for sel in [
-                            "[aria-label*='Easy Apply to this job']",
+                            "[aria-label*='Easy Apply to' i]",
+                            "[data-view-name*='apply' i] a:has-text('Easy Apply')",
+                            "[data-view-name*='apply' i] button:has-text('Easy Apply')",
+                            ".scaffold-layout__detail button:has-text('Easy Apply')",
+                            ".scaffold-layout__detail a:has-text('Easy Apply')",
                             "a[aria-label*='Easy Apply']",
                             "button[aria-label*='Easy Apply']",
                             "a:has-text('Easy Apply'):not(#searchFilter_f_AL):not([aria-label*='filter'])",
