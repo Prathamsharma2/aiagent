@@ -346,7 +346,13 @@ def run_agent():
     JobDatabase().print_analytics_report()
 
 if __name__ == "__main__":
-    if any(a.lower() in ("--stats", "stats", "--analytics") for a in sys.argv[1:]):
+    args_low = [a.lower() for a in sys.argv[1:]]
+    if any(a in ("--reset-limit", "reset-limit") for a in args_low):
+        JobDatabase().clear_easy_apply_limit_today()
+        print("✅ Cleared today's Easy Apply daily limit flag.")
+    if any(a in ("--stats", "stats", "--analytics") for a in args_low):
         JobDatabase().print_analytics_report()
+    elif args_low == ["--reset-limit"] or args_low == ["reset-limit"]:
+        pass
     else:
         run_agent()

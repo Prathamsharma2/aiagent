@@ -236,6 +236,10 @@ class ExternalATSApplier:
             "a:has-text('Apply now')",
             "button:has-text('Apply now')",
             "a:has-text('Apply for this position')",
+            "a:has-text('Apply Here')",
+            "button:has-text('Apply Here')",
+            "button:has-text('One-Click Apply')",
+            "button:has-text('Easy Apply')",
             "a:has-text('Start application')",
             "button:has-text('Start application')",
             "a:has-text('Continue to application')",
@@ -618,6 +622,8 @@ class ExternalATSApplier:
                 "button:has-text('Send application')",
                 "button:has-text('Send Application')",
                 "button:has-text('Complete application')",
+                "button[data-test*='submit' i]",
+                "button[data-qa*='submit' i]",
                 "form button:has-text('Apply for this job')",
                 "form button:has-text('Apply Now')",
                 "form button:has-text('Apply now')",
@@ -644,15 +650,18 @@ class ExternalATSApplier:
                         pass
                 return None, "", ""
 
-            # Up to 2 intermediate "Next" / "Continue" steps if Submit isn't ready yet
-            for _ in range(2):
+            # Up to 4 intermediate "Next" / "Continue" steps (covers SmartRecruiters & multi-page ATS)
+            for _ in range(4):
                 sub_cand, status_flag, _ = _find_action_button(submit_selectors)
                 if sub_cand or status_flag == "BLOCKED_PAID":
                     break
                 nxt_cand, nxt_flag, _ = _find_action_button([
                     "form button:has-text('Next')",
                     "form button:has-text('Continue')",
+                    "button[data-test*='next' i]",
+                    "button[data-test*='continue' i]",
                     "button:has-text('Next'):not(:has-text('Previous'))",
+                    "button:has-text('Continue'):not(:has-text('LinkedIn'))",
                 ])
                 if nxt_cand and nxt_flag == "OK":
                     try:

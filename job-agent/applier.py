@@ -549,20 +549,22 @@ class JobApplier:
                     try:
                         if el.is_visible(timeout=100):
                             txt = (el.inner_text() or "").replace("\u2019", "'").replace("\u2018", "'").lower()[:3000]
-                            if any(p in txt for p in limit_phrases):
+                            hit_p = next((p for p in limit_phrases if p in txt), None)
+                            if hit_p:
                                 self.easy_apply_limit_reached = True
                                 self.db.mark_easy_apply_limit_today()
-                                print("\n⚠️ [DAILY LIMIT DETECTED] LinkedIn Easy Apply limit reached for today! Switching to Non-Easy Apply jobs...")
+                                print(f"\n⚠️ [DAILY LIMIT DETECTED] Matched '{hit_p}' inside {sel}! Switching to Non-Easy Apply jobs...")
                                 return True
                     except Exception:
                         pass
             # Also check the top header area of the detail pane (first 900 chars, above JD)
             try:
                 detail_head = (self.page.locator(".scaffold-layout__detail, .jobs-details__main-content").first.inner_text(timeout=120) or "").replace("\u2019", "'").lower()[:900]
-                if any(p in detail_head for p in limit_phrases):
+                hit_d = next((p for p in limit_phrases if p in detail_head), None)
+                if hit_d:
                     self.easy_apply_limit_reached = True
                     self.db.mark_easy_apply_limit_today()
-                    print("\n⚠️ [DAILY LIMIT DETECTED] LinkedIn Easy Apply limit notice in detail pane! Switching to Non-Easy Apply jobs...")
+                    print(f"\n⚠️ [DAILY LIMIT DETECTED] Matched '{hit_d}' in detail pane header! Switching to Non-Easy Apply jobs...")
                     return True
             except Exception:
                 pass

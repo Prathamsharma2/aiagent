@@ -364,7 +364,9 @@ class QuestionAnswerer:
                 return user_data.get("experience_months", "6")
             return user_data.get("experience_years", "1")
 
-        # 9. URLs
+        # 9. URLs (Leave optional third-party social handles blank instead of pasting a paragraph!)
+        if any(s in q for s in ["twitter", "x (fka", "fka twitter", "facebook", "instagram", "medium", "behance", "dribbble", "stack overflow", "stackoverflow"]):
+            return ""
         if "linkedin" in q:
             return user_data.get("linkedin_url", "https://www.linkedin.com/in/prathamsharma2")
         if "github" in q or "git " in q:
@@ -448,6 +450,11 @@ class QuestionAnswerer:
             return "Oracle Certified Generative AI Professional (OCI 2025), TATA GenAI Data Analytics, TATA Data Visualisation, Deloitte Data Analytics, JPMorgan Chase Software Engineering, LinkedIn Learning Career Skills in Data Analytics."
 
         # 14. Check QA cache for recurring unfamiliar non-textarea questions, else Local LLM / safe fallback + unknown logger
+        # Guard: never ask Ollama on raw UUID / opaque DOM hashes (e.g. 'b6932cb2 5ce2 ...')
+        looks_like_uuid = bool(re.match(r"^[0-9a-f]{6,}(?:[\s_-]+[0-9a-f]{4,})+$", q.strip())) or not re.search(r"[a-z]{3,}", q)
+        if looks_like_uuid:
+            return "0" if is_num else ""
+
         db = cls._get_db()
         norm_key = re.sub(r"\s+", " ", q).strip()[:240]
         if norm_key and not is_textarea:

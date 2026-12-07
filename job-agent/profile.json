@@ -138,6 +138,7 @@
   "safety": {
     "min_match_score_for_outreach": 70,
     "max_daily_recruiter_outreach": 8,
+    "hard_reject_min_years": 4,
     "outreach_mode": "auto"
   }
 }

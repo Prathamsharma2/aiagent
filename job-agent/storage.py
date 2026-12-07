@@ -440,6 +440,14 @@ class JobDatabase:
         except Exception:
             return False
 
+    def clear_easy_apply_limit_today(self):
+        """Clears today's Easy Apply daily limit flag so Easy Apply can be retried."""
+        try:
+            with self._connect() as conn:
+                conn.execute("DELETE FROM daily_flags WHERE flag_key = 'easy_apply_daily_limit'")
+        except Exception:
+            pass
+
     def print_analytics_report(self):
         rep = self.get_analytics_report()
         print("\n" + "=" * 60)

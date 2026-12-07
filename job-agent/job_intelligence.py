@@ -182,7 +182,7 @@ def check_eligibility(reqs: dict[str, Any], profile: dict[str, Any] | None = Non
 
     cand_years = float(prof.get("experience", {}).get("total_years", 1))
     min_req_years = float(reqs.get("min_years", 0))
-    max_auto_gap = float(prof.get("safety", {}).get("hard_reject_min_years", 3))
+    max_auto_gap = float(prof.get("safety", {}).get("hard_reject_min_years", 4))
 
     if min_req_years >= max_auto_gap:
         reasons.append(f"Requires {int(min_req_years)}+ yrs experience (profile has {cand_years:g} yr)")
