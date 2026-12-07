@@ -172,6 +172,17 @@ class JobDatabase:
         except Exception:
             return set()
 
+    def get_permanent_manual_ids(self) -> set:
+        """IDs already queued for unbypassable Enterprise Login Walls / CAPTCHAs."""
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT job_id FROM manual_queue WHERE skip_reason LIKE 'Enterprise ATS%' OR skip_reason LIKE '%captcha%' OR skip_reason LIKE '%login_wall%'"
+                ).fetchall()
+                return {str(r[0]) for r in rows if r[0]}
+        except Exception:
+            return set()
+
     def record_application(
         self,
         job_id: str,

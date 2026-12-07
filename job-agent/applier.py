@@ -42,7 +42,7 @@ class JobApplier:
         self.tracker = ApplicationTracker(data_dir=self.data_dir)
         self.applied_file = os.path.join(self.data_dir, "applied_job_ids.json")
         self.applied_ids = self._load_applied_ids() | self.db.get_applied_ids()
-        self.session_skipped_ids = set()
+        self.session_skipped_ids = set(self.db.get_permanent_manual_ids())
 
     def _check_security_kill_switch(self, page=None) -> bool:
         """Halt immediately if LinkedIn displays a security verification, CAPTCHA, or restriction warning."""
@@ -1058,8 +1058,14 @@ class JobApplier:
                         self.session_skipped_ids.add(str(jid))
                     continue
 
-                # 5. Check if already marked 'Applied' on LinkedIn
-                applied_btn = self.page.locator('.jobs-details__top-card button:has-text("Applied"), .jobs-details__top-card a:has-text("Applied"), .jobs-s-apply button:has-text("Applied"), button:has-text("Applied"), a:has-text("Applied")').first
+                # 5. Check if already marked 'Applied' inside the right-hand job details pane
+                applied_btn = self.page.locator(
+                    '.jobs-details__top-card button:has-text("Applied"), '
+                    '.jobs-details__top-card a:has-text("Applied"), '
+                    '.jobs-s-apply button:has-text("Applied"), '
+                    '.scaffold-layout__detail button:has-text("Applied"), '
+                    '.scaffold-layout__detail a:has-text("Applied")'
+                ).first
                 is_applied_btn = applied_btn.is_visible(timeout=200) if applied_btn else False
                 applied_badge = self.page.locator('.jobs-s-apply__applied-badge, .jobs-details__top-card .artdeco-inline-feedback--success').first
                 is_applied_badge = applied_badge.is_visible(timeout=200) if applied_badge else False
@@ -1123,20 +1129,44 @@ class JobApplier:
                         time.sleep(0.3)
 
                 # Check if job card is Easy Apply when running in external_only mode
+                # IMPORTANT: Never match top search filter chip (#searchFilter_f_AL / aria-label='Easy Apply filter')!
                 if eff_mode == "external_only":
-                    try:
-                        has_ea_btn = self.page.locator(
-                            "[aria-label*='Easy Apply' i], .jobs-apply-button--top-card button:has-text('Easy Apply'), .jobs-apply-button--top-card a:has-text('Easy Apply'), .jobs-s-apply button:has-text('Easy Apply'), .jobs-s-apply a:has-text('Easy Apply')"
-                        ).first.is_visible(timeout=200)
-                        if has_ea_btn:
-                            print(f"  ⏭️ Job #{idx+1}: '{title}' (ID: {jid}) is Easy Apply — skipping in External ATS mode.")
-                            continue
-                    except Exception:
-                        pass
+                    has_ea_btn = False
+                    for ea_chk_sel in [
+                        "[aria-label*='Easy Apply to' i]",
+                        ".scaffold-layout__detail button:has-text('Easy Apply')",
+                        ".scaffold-layout__detail a:has-text('Easy Apply')",
+                        ".jobs-apply-button--top-card button:has-text('Easy Apply')",
+                        ".jobs-apply-button--top-card a:has-text('Easy Apply')",
+                        ".jobs-s-apply button:has-text('Easy Apply')",
+                        ".jobs-s-apply a:has-text('Easy Apply')",
+                    ]:
+                        try:
+                            for el in self.page.locator(ea_chk_sel).all()[:4]:
+                                if el.is_visible(timeout=150):
+                                    b_id = (el.get_attribute("id") or "").lower()
+                                    b_aria = (el.get_attribute("aria-label") or "").lower()
+                                    if "searchfilter" in b_id or "filter" in b_aria:
+                                        continue
+                                    has_ea_btn = True
+                                    break
+                            if has_ea_btn:
+                                break
+                        except Exception:
+                            pass
+                    if has_ea_btn:
+                        print(f"  ⏭️ Job #{idx+1}: '{title}' (ID: {jid}) is Easy Apply — skipping in External ATS mode.")
+                        continue
 
                 ext_btn = None
                 if not ea_btn and (eff_mode == "external_only" or (eff_mode == "both" and self.allow_external)):
-                    for sel in [
+                    ext_selectors = [
+                        "[data-view-name*='apply' i] a:not([aria-label*='Easy Apply' i])",
+                        "[data-view-name*='apply' i] button:not([aria-label*='Easy Apply' i])",
+                        ".scaffold-layout__detail a[aria-label*='Apply' i]:not([aria-label*='Easy Apply' i])",
+                        ".scaffold-layout__detail button[aria-label*='Apply' i]:not([aria-label*='Easy Apply' i])",
+                        ".scaffold-layout__detail a:has-text('Apply'):not(:has-text('Easy Apply')):not(:has-text('Applied'))",
+                        ".scaffold-layout__detail button:has-text('Apply'):not(:has-text('Easy Apply')):not(:has-text('Applied')):not(:has-text('Save')):not(:has-text('Alert'))",
                         "a.jobs-apply-button:not([aria-label*='filter' i])",
                         "button.jobs-apply-button:not([aria-label*='filter' i])",
                         "a[data-control-name*='inapply']",
@@ -1148,26 +1178,32 @@ class JobApplier:
                         ".jobs-s-apply button:has-text('Apply')",
                         "[componentkey*='apply'] a",
                         "[componentkey*='apply'] button",
-                        "main button[aria-label*='Apply' i]:not([aria-label*='filter' i]):not([aria-label*='Easy Apply' i])",
+                        "main a[href*='/redir/']",
                         "main a[aria-label*='Apply' i]:not([aria-label*='filter' i]):not([aria-label*='Easy Apply' i])",
-                        "main button:has-text('Apply'):not(:has-text('Easy Apply')):not(:has-text('Applied')):not(:has-text('Save')):not(:has-text('Alert'))",
+                        "main button[aria-label*='Apply' i]:not([aria-label*='filter' i]):not([aria-label*='Easy Apply' i])",
                         "main a:has-text('Apply'):not(:has-text('Easy Apply')):not(:has-text('Applied'))",
-                    ]:
-                        try:
-                            for loc in self.page.locator(sel).all()[:5]:
-                                if loc.is_visible(timeout=200):
-                                    b_id = (loc.get_attribute("id") or "").lower()
-                                    b_aria = (loc.get_attribute("aria-label") or "").lower()
-                                    b_txt = (loc.inner_text() or "").strip().lower()
-                                    if any(bad in b_id or bad in b_aria or bad in b_txt for bad in ["searchfilter", "filter", "applied", "easy apply", "job alert", "save"]):
-                                        continue
-                                    if b_txt == "apply" or b_txt.startswith("apply") or "apply" in b_aria:
-                                        ext_btn = loc
-                                        break
-                            if ext_btn:
-                                break
-                        except Exception:
-                            pass
+                        "main button:has-text('Apply'):not(:has-text('Easy Apply')):not(:has-text('Applied')):not(:has-text('Save')):not(:has-text('Alert'))",
+                    ]
+                    for _ in range(5):
+                        for sel in ext_selectors:
+                            try:
+                                for loc in self.page.locator(sel).all()[:12]:
+                                    if loc.is_visible(timeout=150):
+                                        b_id = (loc.get_attribute("id") or "").lower()
+                                        b_aria = (loc.get_attribute("aria-label") or "").lower()
+                                        b_txt = (loc.inner_text() or "").strip().lower()
+                                        if any(bad in b_id or bad in b_aria or bad in b_txt for bad in ["searchfilter", "filter", "applied", "easy apply", "job alert", "save"]):
+                                            continue
+                                        if b_txt == "apply" or b_txt.startswith("apply") or "apply" in b_aria or "/redir/" in (loc.get_attribute("href") or "").lower():
+                                            ext_btn = loc
+                                            break
+                                if ext_btn:
+                                    break
+                            except Exception:
+                                pass
+                        if ext_btn:
+                            break
+                        time.sleep(0.4)
 
                 if not ea_btn and not ext_btn:
                     if self._check_easy_apply_daily_limit() and eff_mode == "easy_only":
