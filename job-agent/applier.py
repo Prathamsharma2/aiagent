@@ -198,11 +198,13 @@ class JobApplier:
 
         # Only attempt to dismiss if an actual modal/dialog is visible on screen
         for _ in range(3):
-            modal_locator = self.page.locator("div[role='dialog'], .artdeco-modal, .jobs-easy-apply-modal").first
             is_modal = False
             try:
-                is_modal = modal_locator.is_visible(timeout=150)
-            except:
+                for ml in self.page.locator("div[role='dialog'], dialog, .artdeco-modal, .jobs-easy-apply-modal").all()[:8]:
+                    if ml.is_visible(timeout=120):
+                        is_modal = True
+                        break
+            except Exception:
                 pass
 
             if not is_modal:
@@ -216,6 +218,9 @@ class JobApplier:
                 "div[role='dialog'] button[aria-label*='Dismiss']",
                 "div[role='dialog'] button:has-text('Discard')",
                 "div[role='dialog'] button:has-text('Done')",
+                "div[role='dialog'] button:has-text('Got it')",
+                "dialog button:has-text('Got it')",
+                "button:has-text('Got it')",
                 "div[role='dialog'] button:has-text('Close')",
                 ".artdeco-modal button.artdeco-modal__dismiss",
                 ".artdeco-modal button[data-test-modal-close-btn]",
@@ -251,6 +256,8 @@ class JobApplier:
                 "div[role='dialog'] button[data-test-modal-close-btn]",
                 "div[role='dialog'] button[aria-label*='Dismiss']",
                 "div[role='dialog'] button:has-text('Done')",
+                "div[role='dialog'] button:has-text('Got it')",
+                "dialog button:has-text('Got it')",
                 "div[role='dialog'] button:has-text('Close')",
                 ".artdeco-modal button.artdeco-modal__dismiss",
                 ".artdeco-modal button[data-test-modal-close-btn]"
@@ -571,6 +578,12 @@ class JobApplier:
         if self.easy_apply_limit_reached:
             return True
         limit_phrases = (
+            "you reached today's easy apply limit",
+            "we limit easy apply submissions",
+            "save this job and continue applying tomorrow",
+            "continue applying tomorrow",
+            "great effort applying today",
+            "today's easy apply limit",
             "easy apply limit",
             "easy apply application limit",
             "daily application limit",
@@ -594,31 +607,81 @@ class JobApplier:
             "save this job and apply tomorrow",
             "saved for tomorrow",
         )
+        scopes = [self.page]
         try:
-            for sel in [
-                "div[role='dialog']",
-                "div[role='alert']",
-                "[role='status']",
-                "[data-test-toast]",
-                ".artdeco-toast-item__message",
-                ".artdeco-modal",
-                ".artdeco-toast-item",
-                ".artdeco-inline-feedback",
-                ".jobs-details__top-card",
-                ".jobs-s-apply",
-            ]:
-                for el in self.page.locator(sel).all()[:8]:
-                    try:
-                        if el.is_visible(timeout=100):
-                            txt = (el.inner_text() or "").replace("\u2019", "'").replace("\u2018", "'").lower()[:3000]
-                            hit_p = next((p for p in limit_phrases if p in txt), None)
-                            if hit_p:
-                                self.easy_apply_limit_reached = True
-                                self.db.mark_easy_apply_limit_today()
-                                print(f"\n⚠️ [DAILY LIMIT DETECTED] Matched '{hit_p}' inside {sel}! Switching to Non-Easy Apply jobs...")
-                                return True
-                    except Exception:
-                        pass
+            for fr in self.page.frames:
+                if fr != self.page.main_frame:
+                    scopes.append(fr)
+        except Exception:
+            pass
+
+        try:
+            for sc in scopes:
+                for sel in [
+                    "[role='dialog']",
+                    "dialog",
+                    "div[role='alert']",
+                    "[role='status']",
+                    "[data-test-toast]",
+                    ".artdeco-toast-item__message",
+                    ".artdeco-modal",
+                    ".artdeco-toast-item",
+                    ".artdeco-inline-feedback",
+                    ".jobs-details__top-card",
+                    ".jobs-s-apply",
+                ]:
+                    for el in sc.locator(sel).all():
+                        try:
+                            if el.is_visible(timeout=100):
+                                txt = (el.inner_text() or "").replace("\u2019", "'").replace("\u2018", "'").lower()[:3000]
+                                hit_p = next((p for p in limit_phrases if p in txt), None)
+                                if hit_p:
+                                    self.easy_apply_limit_reached = True
+                                    self.db.mark_easy_apply_limit_today()
+                                    print(f"\n⚠️ [DAILY LIMIT DETECTED] Matched '{hit_p}' inside {sel}! Switching to Normal LinkedIn jobs...")
+                                    return True
+                        except Exception:
+                            pass
+
+            # Deep recursive Shadow DOM check for unmistakable daily limit modals/banners
+            strong_phrases = [
+                "you reached today's easy apply limit",
+                "we limit easy apply submissions",
+                "save this job and continue applying tomorrow",
+                "you've reached the easy apply",
+                "you have reached the easy apply",
+                "easy apply application limit",
+                "limit daily submissions",
+            ]
+            hit_shadow = self.page.evaluate("""(phrases) => {
+                const scan = (root) => {
+                    if (!root) return "";
+                    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+                    let node = root;
+                    while (node) {
+                        if (node.shadowRoot) {
+                            const sTxt = (node.shadowRoot.textContent || "").replace(/[\u2018\u2019]/g, "'").toLowerCase();
+                            for (const p of phrases) {
+                                if (sTxt.includes(p)) return p;
+                            }
+                            const nested = scan(node.shadowRoot);
+                            if (nested) return nested;
+                        }
+                        node = walker.nextNode();
+                    }
+                    return "";
+                };
+                const rootTxt = (document.body ? document.body.innerText : "").replace(/[\u2018\u2019]/g, "'").toLowerCase();
+                for (const p of phrases) {
+                    if (rootTxt.includes(p)) return p;
+                }
+                return scan(document.body);
+            }""", strong_phrases)
+            if hit_shadow:
+                self.easy_apply_limit_reached = True
+                self.db.mark_easy_apply_limit_today()
+                print(f"\n⚠️ [DAILY LIMIT DETECTED] Matched '{hit_shadow}' (page/shadow DOM)! Switching to Normal LinkedIn jobs...")
+                return True
         except Exception:
             pass
         return False
