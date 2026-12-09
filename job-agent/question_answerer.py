@@ -179,6 +179,18 @@ class QuestionAnswerer:
         q_clean = cls.clean_question_text(question_text)
         q = q_clean.lower()
 
+        # Guard: Never fill LinkedIn search bars if accidentally passed
+        if any(s in q for s in ["search messages", "search connections", "type to search", "search jobs"]):
+            return ""
+
+        # Split date parts (day | DD, month | MM, year | YYYY)
+        if re.search(r'\bday\s*\|\s*dd\b', q) or q.strip() in ("dd", "day"):
+            return "01"
+        if re.search(r'\bmonth\s*\|\s*mm\b', q) or q.strip() in ("mm", "month"):
+            return "08"
+        if re.search(r'\byear\s*\|\s*yyyy\b', q) or q.strip() in ("yyyy",):
+            return "2025"
+
         # 0. Date input fields
         if is_date:
             if any(w in q for w in ["graduation", "completion", "end"]):
@@ -202,9 +214,14 @@ class QuestionAnswerer:
             return user_data.get("first_name", "Pratham")
         if any(w in q for w in ["last name", "family name", "surname"]):
             return user_data.get("last_name", "Sharma")
-        if any(w in q for w in ["full name", "your name", "candidate name"]) and not any(
-            x in q for x in ["company", "employer", "university", "college", "school", "referrer", "manager"]
-        ):
+        is_generic_name = (
+            q.strip() == "name"
+            or "systemfield name" in q
+            or any(w in q for w in ["full name", "your name", "candidate name"])
+        ) and not any(
+            x in q for x in ["company", "employer", "university", "college", "school", "referrer", "manager", "user", "file", "project", "job"]
+        )
+        if is_generic_name:
             return user_data.get("name", "Pratham Sharma")
 
         # 3. Salary / CTC / Compensation / Financial Expectations (CRITICAL: Check BEFORE cover letter / open-ended!)
@@ -404,6 +421,8 @@ class QuestionAnswerer:
             return "Yes"
         if any(w in q for w in ["country", "nation"]):
             return user_data.get("country", "India")
+        if any(w in q for w in ["continent", "region", "territory"]):
+            return "Asia / India"
         if any(w in q for w in ["salutation", "prefix", "honorific"]):
             return "Mr."
         if "pronoun" in q:
@@ -669,9 +688,9 @@ class QuestionAnswerer:
                     if kw in o:
                         return i
 
-        # 1c. State / Province dropdown -> Haryana (or Outside US / Other if only foreign states)
-        if any(w in q for w in ["state", "province", "region"]) or (any(o == "alabama" or o == "haryana" for o in opts_lower)):
-            for kw in ["haryana", "outside us", "non-us", "outside the united states", "international", "other", "not applicable"]:
+        # 1c. State / Province / Region dropdown -> Haryana / India / Asia / APAC
+        if any(w in q for w in ["state", "province", "region", "territory", "continent"]) or (any(o == "alabama" or o == "haryana" or o == "asia" for o in opts_lower)):
+            for kw in ["haryana", "india", "south asia", "asia-pacific", "asia pacific", "apac", "asia", "outside us", "non-us", "outside the united states", "international", "other", "not applicable"]:
                 for i, o in enumerate(opts_lower):
                     if kw in o:
                         return i
