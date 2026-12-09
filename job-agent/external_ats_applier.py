@@ -219,6 +219,13 @@ class ExternalATSApplier:
             file_inputs = page.query_selector_all("input[type='file']")
             if file_inputs and (visible_fields >= 1 or page.query_selector("form#application_form, form.application-form")):
                 return True
+            # Fallback using Playwright's shadow-piercing locator (covers SmartRecruiters OneClick UI / Web Components)
+            try:
+                if hasattr(page, "locator"):
+                    if page.locator("input[type='file'], input[type='email'], input[name*='email' i], input[name*='first' i]").count() >= 2:
+                        return True
+            except Exception:
+                pass
             return False
         except Exception:
             return False
@@ -244,6 +251,11 @@ class ExternalATSApplier:
             "button:has-text('Start application')",
             "a:has-text('Continue to application')",
             "button:has-text('Continue to application')",
+            "a#st-apply",
+            "button#st-apply",
+            "[data-test='apply-button']",
+            "button:has-text('I’m interested')",
+            "a:has-text('I’m interested')",
             "button:has-text('I\\'m interested')",
             "a:has-text('I\\'m interested')",
             "button:has-text('Apply'):not(:has-text('Applied'))",
@@ -296,6 +308,11 @@ class ExternalATSApplier:
             return False
         uploaded = False
         file_inputs = page.query_selector_all("input[type='file']")
+        if not file_inputs and hasattr(page, "locator"):
+            try:
+                file_inputs = [el for el in page.locator("input[type='file']").all()[:4]]
+            except Exception:
+                file_inputs = []
         for f_in in file_inputs:
             try:
                 ctx = ExternalATSApplier._get_label_for_element(page, f_in).lower()

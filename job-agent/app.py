@@ -231,8 +231,8 @@ def run_agent():
                     if applier.security_triggered or (applier.page and applier.page.is_closed()):
                         break
                     try:
-                        ext_jobs = searcher._build_linkedin_jobs(role, location="India", count=50, easy_apply_only=False)
-                        for ej in ext_jobs:
+                        ext_jobs = searcher._build_linkedin_jobs(role, location="India", count=25, easy_apply_only=False)
+                        for ej in ext_jobs[:1]:
                             print(f"\n🌐 [Tab 1 - LinkedIn (external_only)] Hunting '{role}'...")
                             user_data["cover_letter"] = cl_gen.generate(role, "Company", ej["desc"])
                             added_ext = applier.apply_all_on_search_page(
@@ -280,8 +280,10 @@ def run_agent():
         print("💼 STARTING LINKEDIN HUNT (Easy Apply first -> Auto External ATS)")
         print("=" * 50)
         applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=(track != "all"), allow_external=True)
-        linkedin_easy = searcher.search_jobs_for_roles(all_target_roles[:10], location="India", count_per_role=75, platform="linkedin", easy_apply_only=True)
-        linkedin_ext = searcher.search_jobs_for_roles(all_target_roles[:10], location="India", count_per_role=75, platform="linkedin", easy_apply_only=False)
+        linkedin_easy = searcher.search_jobs_for_roles(all_target_roles[:10], location="India", count_per_role=50, platform="linkedin", easy_apply_only=True)
+        linkedin_ext_p1 = searcher.search_jobs_for_roles(all_target_roles[:10], location="India", count_per_role=25, platform="linkedin", easy_apply_only=False)
+        linkedin_ext_p2 = searcher.search_jobs_for_roles(all_target_roles[:10], location="India", count_per_role=50, platform="linkedin", easy_apply_only=False)
+        linkedin_ext = linkedin_ext_p1 + [j for j in linkedin_ext_p2 if j not in linkedin_ext_p1]
         easy_applied = 0
         ext_applied = 0
         try:

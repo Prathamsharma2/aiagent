@@ -38,7 +38,8 @@ class LinkedInPremiumTools:
         "full-stack", "backend", "back-end", "frontend", "front-end",
         "machine learning", "ml", "ai", "genai", "generative ai", "llm",
         "nlp", "web", "intern", "fresher", "associate", "graduate", "trainee",
-        "junior", "mern", "fastapi", "django", "flask", "analytics", "bi"
+        "junior", "mern", "fastapi", "django", "flask", "analytics", "bi",
+        "artificial intelligence", "deep learning", "data science", "computer vision"
     ]
 
     def __init__(self, data_dir=None, max_outreach_per_session=None):
