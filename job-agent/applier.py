@@ -285,15 +285,74 @@ class JobApplier:
             print(f"  ⚠️ Error dismissing modal: {e}")
 
     def _get_active_modal(self, page):
-        """Returns the visible LinkedIn Easy Apply dialog element, or page as fallback."""
-        for sel in [".jobs-easy-apply-modal", "div[role='dialog']", "[data-test-modal]"]:
+        """Returns the visible LinkedIn Easy Apply dialog element (never tripped by hidden index-0 dialogs)."""
+        easy_cues = ("apply to", "contact info", "email address", "mobile phone", "resume", "submit application", "review", "next", "additional questions")
+        skip_cues = ("messaging", "focused", "all filters", "show results", "set alert")
+        for sel in [".jobs-easy-apply-modal", ".jobs-easy-apply-content", "[data-test-modal]", ".artdeco-modal", "div[role='dialog']", "dialog"]:
             try:
-                el = page.query_selector(sel)
-                if el and el.is_visible():
-                    return el
+                for el in page.query_selector_all(sel):
+                    try:
+                        if not el.is_visible():
+                            continue
+                        txt_low = (el.inner_text() or "").lower()[:600]
+                        if any(sk in txt_low for sk in skip_cues) and "apply to" not in txt_low:
+                            continue
+                        if any(ec in txt_low for ec in easy_cues):
+                            return el
+                    except Exception:
+                        pass
             except Exception:
                 pass
         return page
+
+    def _find_easy_apply_scope(self):
+        """Locate the Page or Frame holding the active visible Easy Apply modal (supports Shadow/multi-dialog/iframes)."""
+        scopes = [self.page]
+        try:
+            for fr in self.page.frames:
+                if fr != self.page.main_frame:
+                    fu = (fr.url or "").lower()
+                    if not any(b in fu for b in ("recaptcha", "hcaptcha", "doubleclick", "googletagmanager", "about:blank")):
+                        scopes.append(fr)
+        except Exception:
+            pass
+
+        dialog_sels = [
+            ".jobs-easy-apply-modal",
+            ".jobs-easy-apply-content",
+            "[data-test-modal]",
+            ".artdeco-modal",
+            "[role='dialog']",
+            "dialog",
+            "div.jobs-apply-form",
+        ]
+        easy_cues = ("apply to", "contact info", "email address", "mobile phone", "resume", "submit application", "submit", "review", "next", "continue", "additional")
+        skip_cues = ("messaging", "all filters", "filter")
+
+        for sc in scopes:
+            for sel in dialog_sels:
+                try:
+                    for el in sc.locator(sel).all()[:10]:
+                        if not el.is_visible(timeout=120):
+                            continue
+                        txt_low = (el.inner_text(timeout=150) or "").lower()[:600]
+                        if any(sk in txt_low for sk in skip_cues) and "apply to" not in txt_low:
+                            continue
+                        if any(ec in txt_low for ec in easy_cues) or el.locator("input, select, textarea, button:has-text('Next'), button:has-text('Submit')").count() > 0:
+                            return sc
+                except Exception:
+                    pass
+            # Non-main iframe with Easy Apply content rendered directly at root (no outer [role=dialog])
+            if sc != self.page:
+                try:
+                    body_low = (sc.locator("body").inner_text(timeout=150) or "").lower()[:600]
+                    if any(ec in body_low for ec in ("apply to", "contact info", "submit application", "upload resume", "1/")) and (
+                        sc.locator("button:has-text('Next'), button:has-text('Submit'), button:has-text('Review'), button:has-text('Continue')").count() > 0
+                    ):
+                        return sc
+                except Exception:
+                    pass
+        return None
 
     def _extract_question_for_element(self, page, elem):
         """Extracts clean label/question text for a form element without error strings."""
@@ -557,36 +616,19 @@ class JobApplier:
     def _fill_and_submit_modal(self, resume_path, user_data, job_context=None):
         """
         Fills through the multi-step form and clicks submit.
-        Includes anti-freeze guard: detects if stuck on the same step and auto-recovers.
+        Supports multi-dialog & iframe SDUI modals, with anti-freeze guard.
         """
-        modal_appeared = False
-        for _ in range(10):
+        active_scope = None
+        for _ in range(12):
             if self._check_easy_apply_daily_limit():
                 self._dismiss_modal()
                 return False
-            for modal_sel in [
-                ".jobs-easy-apply-content",
-                ".jobs-easy-apply-modal",
-                "[data-test-modal-id='easy-apply-modal']",
-                "div.jobs-apply-form",
-                ".artdeco-modal:has-text('Apply to')",
-                "div[role='dialog']:has-text('Apply to')",
-                "div[role='dialog']:has-text('Mobile phone')",
-                "div[role='dialog']:has-text('Email address')",
-                ".artdeco-modal:has(button[aria-label*='Submit' i], button[aria-label*='Review' i], button[aria-label*='Continue' i], button:has-text('Next'), button:has-text('Continue'), button:has-text('Submit'))",
-                "div[role='dialog']:has(button[aria-label*='Submit' i], button[aria-label*='Review' i], button[aria-label*='Continue' i], button:has-text('Next'), button:has-text('Continue'), button:has-text('Submit'))",
-            ]:
-                try:
-                    if self.page.locator(modal_sel).first.is_visible(timeout=200):
-                        modal_appeared = True
-                        break
-                except:
-                    pass
-            if modal_appeared:
+            active_scope = self._find_easy_apply_scope()
+            if active_scope is not None:
                 break
             time.sleep(0.4)
 
-        if not modal_appeared:
+        if active_scope is None:
             self._check_easy_apply_daily_limit()
             self.consecutive_ea_no_modal += 1
             try:
@@ -617,69 +659,33 @@ class JobApplier:
                 self._dismiss_modal()
                 return False
 
-            # Check if Easy Apply modal/form is still active (STRICTLY scoped to modal containers)
-            form_active = False
-            for active_sel in [
-                ".jobs-easy-apply-content",
-                ".jobs-easy-apply-modal",
-                "[data-test-modal-id='easy-apply-modal']",
-                "div.jobs-apply-form",
-                ".jobs-easy-apply-footer",
-                ".artdeco-modal button[aria-label*='Submit' i]",
-                ".artdeco-modal button[aria-label*='Review' i]",
-                ".artdeco-modal button:has-text('Submit')",
-                ".artdeco-modal button:has-text('Continue')",
-                ".artdeco-modal button:has-text('Next')",
-                "div[role='dialog'] button[aria-label*='Submit' i]",
-                "div[role='dialog'] button[aria-label*='Review' i]",
-                "div[role='dialog'] button:has-text('Submit')",
-                "div[role='dialog'] button:has-text('Continue')",
-                "div[role='dialog'] button:has-text('Next')",
-                "div[role='dialog'] button:has-text('Done')",
-            ]:
-                try:
-                    if self.page.locator(active_sel).first.is_visible(timeout=150):
-                        form_active = True
-                        break
-                except:
-                    pass
-
-            if not form_active:
-                if self._click_if_visible(["button:has-text('Done')", "button[aria-label*='Done']"]):
+            # Re-verify active Easy Apply modal/iframe is still open
+            cur_scope = self._find_easy_apply_scope()
+            if cur_scope is not None:
+                active_scope = cur_scope
+            else:
+                if self._click_if_visible(["button:has-text('Done')", "button[aria-label*='Done']"], scope=active_scope):
                     return True
                 break
 
             # Extract current step text for anti-freeze check
             current_text = ""
-            for c_sel in [
-                ".jobs-easy-apply-content",
-                "div[role='dialog']",
-                ".jobs-easy-apply-modal",
-                "[data-test-modal]",
-                ".artdeco-modal",
-                ".scaffold-layout__main",
-                "form"
-            ]:
-                try:
-                    c = self.page.locator(c_sel).first
-                    if c.is_visible(timeout=100):
-                        t = c.inner_text()[:400]
-                        if t.strip():
-                            current_text = t
-                            break
-                except:
-                    pass
+            try:
+                modal_box = self._get_active_modal(active_scope)
+                current_text = (modal_box.inner_text() if hasattr(modal_box, "inner_text") else active_scope.locator("body").inner_text())[:400]
+            except Exception:
+                pass
             if not current_text:
                 try:
-                    current_text = self.page.locator("body").inner_text()[:400]
-                except:
+                    current_text = active_scope.locator("body").inner_text()[:400]
+                except Exception:
                     pass
 
             # Anti-freeze check: did the step advance after clicking Next?
             if current_text and current_text == previous_dialog_text:
                 stuck_step_count += 1
                 print(f"  ⚠️ Step did not advance (stuck check {stuck_step_count}/6)... applying self-healing...")
-                self._smart_handle_validation_errors(self.page, user_data, job_context=job_context)
+                self._smart_handle_validation_errors(active_scope, user_data, job_context=job_context)
                 if stuck_step_count >= 6:
                     try:
                         fail_jid = (job_context or {}).get("job_id") or "last_stuck_form"
@@ -694,17 +700,22 @@ class JobApplier:
                 previous_dialog_text = current_text
 
             # Fill all fields on current step
-            self._fill_all_fields(self.page, user_data, resume_path, job_context=job_context)
+            self._fill_all_fields(active_scope, user_data, resume_path, job_context=job_context)
             time.sleep(0.8)
 
             # 1. Submit application (final step)
             if self._click_if_visible([
+                "[role='dialog'] button[aria-label='Submit application']",
+                "[role='dialog'] button:has-text('Submit application')",
+                "dialog button:has-text('Submit application')",
+                "[role='dialog'] button[aria-label*='Submit' i]",
+                "[role='dialog'] button:has-text('Submit')",
+                "dialog button:has-text('Submit')",
                 "button[aria-label='Submit application']",
-                "footer button:has-text('Submit application')",
                 "button:has-text('Submit application')",
                 "button[aria-label*='Submit']",
                 "button:has-text('Submit')",
-            ], timeout=1500):
+            ], timeout=1500, scope=active_scope):
                 print("  📊 Status: APPLIED ✅ - Application submitted successfully!")
                 time.sleep(2)
 
@@ -755,48 +766,57 @@ class JobApplier:
 
             # 2. Review
             elif self._click_if_visible([
+                "[role='dialog'] button[aria-label='Review your application']",
+                "[role='dialog'] button:has-text('Review')",
+                "dialog button:has-text('Review')",
                 "button[aria-label='Review your application']",
-                "footer button:has-text('Review')",
                 "button:has-text('Review')",
                 "button[aria-label*='Review']",
-            ], timeout=1000):
+            ], timeout=1000, scope=active_scope):
                 time.sleep(1)
                 continue
 
             # 3. Next step
             elif self._click_if_visible([
+                "[role='dialog'] button[aria-label='Continue to next step']",
+                "[role='dialog'] button:has-text('Next')",
+                "[role='dialog'] button:has-text('Continue')",
+                "dialog button:has-text('Next')",
+                "dialog button:has-text('Continue')",
+                ".artdeco-modal button:has-text('Next')",
                 "button[aria-label='Continue to next step']",
-                "footer button:has-text('Next')",
+                ".jobs-easy-apply-footer button.artdeco-button--primary",
                 "button:has-text('Next')",
                 "button[aria-label*='Next']",
                 "button[aria-label*='Continue']",
-                "footer button.artdeco-button--primary",
-                ".jobs-easy-apply-footer button.artdeco-button--primary",
-            ], timeout=1000):
+            ], timeout=1000, scope=active_scope):
                 time.sleep(1)
                 continue
 
             # 4. Check for 'Done'
             elif self._click_if_visible([
+                "[role='dialog'] button:has-text('Done')",
                 "button:has-text('Done')",
                 "button[aria-label*='Done']"
-            ], timeout=600):
+            ], timeout=600, scope=active_scope):
                 print("  📊 Status: APPLIED ✅ - Application completed ('Done' clicked)!")
                 time.sleep(1)
                 self._ensure_all_modals_closed()
                 return True
 
-            # 5. Fallback: try clicking any primary button
+            # 5. Fallback: try clicking any primary button inside active dialog
             elif self._click_if_visible([
+                "[role='dialog'] button.artdeco-button--primary",
+                "[role='dialog'] button[type='submit']",
                 "button.artdeco-button--primary",
                 "button[type='submit']"
-            ], timeout=800):
+            ], timeout=800, scope=active_scope):
                 time.sleep(1)
                 continue
 
             else:
                 # If no button found, attempt error recovery once
-                self._smart_handle_validation_errors(self.page, user_data, job_context=job_context)
+                self._smart_handle_validation_errors(active_scope, user_data, job_context=job_context)
                 time.sleep(0.5)
 
         return False
@@ -1470,17 +1490,18 @@ class JobApplier:
     def apply_to_job(self, job_url, resume_path, user_data=None):
         return self.apply_all_on_search_page(job_url, resume_path, user_data, max_apply_per_page=1) > 0
 
-    def _click_if_visible(self, selectors, timeout=1000):
-        """Try a list of selectors; click the first visible one. Returns True if clicked."""
+    def _click_if_visible(self, selectors, timeout=1000, scope=None):
+        """Try a list of selectors; click the first visible match (iterating beyond hidden index-0). Returns True if clicked."""
+        target = scope or self.page
         for sel in selectors:
             try:
-                locator = self.page.locator(sel).first
-                if locator.is_visible(timeout=timeout):
-                    try:
-                        locator.click(timeout=1500, force=True)
-                    except:
-                        locator.dispatch_event("click")
-                    return True
+                for locator in target.locator(sel).all()[:6]:
+                    if locator.is_visible(timeout=timeout):
+                        try:
+                            locator.click(timeout=1500, force=True)
+                        except:
+                            locator.dispatch_event("click")
+                        return True
             except:
                 pass
         return False
@@ -1595,16 +1616,15 @@ class JobApplier:
                 "select[aria-label*='code' i]"
             ]:
                 try:
-                    if page.is_visible(sel, timeout=100):
-                        dropdown = page.locator(sel).first
-                        options = dropdown.query_selector_all("option")
-                        for opt in options:
-                            t = opt.inner_text().lower()
+                    dropdown = page.locator(sel).first
+                    if dropdown.is_visible(timeout=100):
+                        for opt in dropdown.locator("option").all():
+                            t = (opt.inner_text() or "").lower()
                             val = opt.get_attribute("value") or ""
                             if "india" in t or "+91" in t or val.lower() == "in" or val.lower() == "+91":
                                 dropdown.select_option(value=val)
                                 break
-                except:
+                except Exception:
                     pass
 
             for sel in [
@@ -1618,41 +1638,42 @@ class JobApplier:
                 "input[placeholder*='mobile' i]"
             ]:
                 try:
-                    if page.is_visible(sel, timeout=100):
-                        current = (page.input_value(sel) or "").strip()
+                    p_loc = page.locator(sel).first
+                    if p_loc.is_visible(timeout=100):
+                        current = (p_loc.input_value() or "").strip()
                         current_digits = re.sub(r'\D', '', current)
                         if digits_target not in current_digits or len(current_digits) < 10:
-                            page.fill(sel, "")
-                            page.fill(sel, phone_val)
+                            p_loc.fill("")
+                            p_loc.fill(phone_val)
                             print(f"  📞 Filled complete mobile number: {phone_val}")
                         break
-                except:
+                except Exception:
                     pass
 
             # --- 2. First Name ---
             for sel in ["input[id*='firstName']", "input[name*='firstName']"]:
-                if page.is_visible(sel, timeout=50):
-                    current = page.input_value(sel)
-                    if not current.strip():
+                f_loc = page.locator(sel).first
+                if f_loc.is_visible(timeout=50):
+                    if not (f_loc.input_value() or "").strip():
                         name_parts = user_data.get("name", "Pratham Sharma").split()
-                        page.fill(sel, name_parts[0])
+                        f_loc.fill(name_parts[0])
                     break
 
             # --- 3. Last Name ---
             for sel in ["input[id*='lastName']", "input[name*='lastName']"]:
-                if page.is_visible(sel, timeout=50):
-                    current = page.input_value(sel)
-                    if not current.strip():
+                l_loc = page.locator(sel).first
+                if l_loc.is_visible(timeout=50):
+                    if not (l_loc.input_value() or "").strip():
                         name_parts = user_data.get("name", "Pratham Sharma").split()
-                        page.fill(sel, name_parts[-1] if len(name_parts) > 1 else "")
+                        l_loc.fill(name_parts[-1] if len(name_parts) > 1 else "")
                     break
 
             # --- 4. Email ---
             for sel in ["input[id*='email']", "input[type='email']", "input[name*='email']"]:
-                if page.is_visible(sel, timeout=50):
-                    current = page.input_value(sel)
-                    if not current.strip():
-                        page.fill(sel, user_data.get("email", "kkrpratham33@gmail.com"))
+                e_loc = page.locator(sel).first
+                if e_loc.is_visible(timeout=50):
+                    if not (e_loc.input_value() or "").strip():
+                        e_loc.fill(user_data.get("email", "kkrpratham33@gmail.com"))
                     break
 
             # --- 5 & 6. Text / Number / Date Inputs & Textareas (Unified Job-Aware Answering) ---
