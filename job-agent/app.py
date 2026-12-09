@@ -245,6 +245,21 @@ def run_agent():
                             li_applied += added_ext
                             total_applied += added_ext
                             print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
+                        # Also hunt Naukri alongside Phase 2 Normal LinkedIn jobs
+                        try:
+                            nk_jobs = searcher._build_naukri_jobs(role, location="India", experience=0)
+                            if nk_jobs:
+                                print(f"\n🇮🇳 [Tab 2 - Naukri] Hunting '{role}'...")
+                                added_nk = naukri.apply_all_on_search_page(
+                                    search_url=nk_jobs[0]["url"],
+                                    user_data=user_data,
+                                    max_apply_per_page=3,
+                                )
+                                naukri_applied += added_nk
+                                total_applied += added_nk
+                                print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
+                        except Exception as ne:
+                            print(f"❌ Error in Naukri turn for {role}: {ne}")
                     except Exception as e:
                         print(f"❌ Error in LinkedIn External turn for {role}: {e}")
         finally:

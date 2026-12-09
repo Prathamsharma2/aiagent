@@ -162,7 +162,12 @@ def extract_job_requirements(job_title: str, job_desc: str = "") -> dict[str, An
         "requires_masters_strict": requires_masters_strict,
         "us_only": us_only,
         "is_non_software": any(k in title_low for k in NON_SOFTWARE_DOMAINS),
-        "is_senior_title": any(k in title_low for k in SENIOR_TITLE_MARKERS),
+        "is_senior_title": bool(
+            re.search(
+                r"\b(?:senior|sr\.?|staff|principal|lead|tech lead|technical lead|team lead|engineering manager|architect|director|vp|head of|iii|iv)\b",
+                title_low,
+            )
+        ),
     }
 
 
