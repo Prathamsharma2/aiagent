@@ -503,12 +503,10 @@ class JobApplier:
             return True
         limit_phrases = (
             "easy apply limit",
-            "submission limit",
-            "daily limit",
+            "easy apply application limit",
             "daily application limit",
             "daily submission limit",
             "application limit for today",
-            "limit for today",
             "today's easy apply",
             "reached your daily",
             "reached the daily",
@@ -518,19 +516,14 @@ class JobApplier:
             "you've reached the easy apply",
             "you have reached the easy apply",
             "maximum number of easy apply",
-            "maximum daily",
-            "exceeded the daily",
             "limit daily submissions",
             "we limit daily",
             "prevent spam, we limit",
-            "too many applications",
             "apply again tomorrow",
-            "apply tomorrow",
             "try again tomorrow",
             "come back tomorrow",
             "save this job and apply tomorrow",
             "saved for tomorrow",
-            "limit reached",
         )
         try:
             for sel in [
@@ -557,24 +550,6 @@ class JobApplier:
                                 return True
                     except Exception:
                         pass
-            # Also check the top header area of the detail pane (first 900 chars, above JD)
-            try:
-                detail_head = (self.page.locator(".scaffold-layout__detail, .jobs-details__main-content").first.inner_text(timeout=120) or "").replace("\u2019", "'").lower()[:900]
-                hit_d = next((p for p in limit_phrases if p in detail_head), None)
-                if hit_d:
-                    self.easy_apply_limit_reached = True
-                    self.db.mark_easy_apply_limit_today()
-                    print(f"\n⚠️ [DAILY LIMIT DETECTED] Matched '{hit_d}' in detail pane header! Switching to Non-Easy Apply jobs...")
-                    return True
-            except Exception:
-                pass
-            # Also check if Easy Apply button itself is disabled due to daily limit
-            disabled_ea = self.page.locator("button[disabled]:has-text('Easy Apply'), button[aria-disabled='true']:has-text('Easy Apply')").first
-            if disabled_ea.is_visible(timeout=100):
-                self.easy_apply_limit_reached = True
-                self.db.mark_easy_apply_limit_today()
-                print("\n⚠️ [DAILY LIMIT DETECTED] Easy Apply button is disabled! Switching to Non-Easy Apply jobs...")
-                return True
         except Exception:
             pass
         return False
@@ -614,10 +589,12 @@ class JobApplier:
         if not modal_appeared:
             self._check_easy_apply_daily_limit()
             self.consecutive_ea_no_modal += 1
-            if self.consecutive_ea_no_modal >= 2 and not self.easy_apply_limit_reached:
-                self.easy_apply_limit_reached = True
-                self.db.mark_easy_apply_limit_today()
-                print("\n⚠️ [DAILY LIMIT / EA BLOCKED] Easy Apply modal did not open 2x in a row — switching to Non-Easy Apply External jobs!")
+            try:
+                fail_jid = (job_context or {}).get("job_id") or "no_modal"
+                self.page.screenshot(path=os.path.join(self.data_dir, "failures", f"{fail_jid}_no_modal.png"))
+            except Exception:
+                pass
+            print(f"  ℹ️ Easy Apply modal did not open on this card (missed={self.consecutive_ea_no_modal}). Continuing Easy Apply search...")
             return False
         self.consecutive_ea_no_modal = 0
 
@@ -883,6 +860,24 @@ class JobApplier:
 
         # Ensure any leftover overlays or messaging windows are closed
         self._ensure_all_modals_closed()
+
+        # Scroll left-hand job list so lazy-rendered cards (up to 25 per page) appear in DOM
+        try:
+            for _ in range(3):
+                self.page.evaluate("""() => {
+                    const list = document.querySelector('.jobs-search-results-list, .scaffold-layout__list, [class*="jobs-search-results"]');
+                    if (list) list.scrollTop += 900;
+                    else window.scrollBy(0, 800);
+                }""")
+                time.sleep(0.6)
+            self.page.evaluate("""() => {
+                const list = document.querySelector('.jobs-search-results-list, .scaffold-layout__list, [class*="jobs-search-results"]');
+                if (list) list.scrollTop = 0;
+                else window.scrollTo(0, 0);
+            }""")
+            time.sleep(0.5)
+        except Exception:
+            pass
 
         # Discover all job entries on the page
         job_entries = []
