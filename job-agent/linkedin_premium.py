@@ -146,13 +146,13 @@ class LinkedInPremiumTools:
                 const text = detail.innerText || "";
                 const isTopApplicant = /top applicant/i.test(text);
 
-                // Extract hiring team profile links inside the job pane
+                // Extract hiring team profile links inside the job pane (excluding self profile)
                 const profileLinks = Array.from(detail.querySelectorAll("a[href*='/in/']"));
                 const recruiters = [];
                 const seen = new Set();
                 for (const a of profileLinks) {
                     const href = (a.getAttribute("href") || "").split("?")[0].replace(/\\/$/, "");
-                    if (!href || seen.has(href)) continue;
+                    if (!href || seen.has(href) || href.toLowerCase().includes("prathamsharma2")) continue;
                     seen.add(href);
                     const rawLines = (a.innerText || "").split("\\n").map(s => s.trim()).filter(Boolean);
                     let name = rawLines[0] || "";
@@ -364,10 +364,59 @@ class LinkedInPremiumTools:
         )
         return subject, body
 
+    @staticmethod
+    def _dismiss_profile_dialogs(page):
+        """Closes any leftover invite / note / confirmation dialogs so they never block Messaging."""
+        for _ in range(3):
+            closed_any = False
+            for d_sel in ["div[role='dialog']", "dialog", ".artdeco-modal"]:
+                try:
+                    for dlg in page.locator(d_sel).all():
+                        if not dlg.is_visible(timeout=100):
+                            continue
+                        for btn_sel in [
+                            "button[aria-label*='Dismiss' i]",
+                            "button.artdeco-modal__dismiss",
+                            "button[data-test-modal-close-btn]",
+                            "button:has-text('Not now')",
+                            "button:has-text('Cancel')",
+                            "button:has-text('Close')",
+                        ]:
+                            b = dlg.locator(btn_sel).first
+                            if b.is_visible(timeout=120):
+                                b.click(force=True)
+                                closed_any = True
+                                page.wait_for_timeout(300)
+                                break
+                except Exception:
+                    pass
+            try:
+                page.keyboard.press("Escape")
+            except Exception:
+                pass
+            if not closed_any:
+                break
+
+    @staticmethod
+    def _visible_dialog(page, text_hint: str = ""):
+        """Returns the visible dialog locator matching optional hint (avoids hidden index-0 dialogs)."""
+        for d_sel in ["div[role='dialog']", "dialog", ".artdeco-modal"]:
+            try:
+                for dlg in page.locator(d_sel).all():
+                    if not dlg.is_visible(timeout=150):
+                        continue
+                    txt = (dlg.inner_text(timeout=150) or "").lower()
+                    if not text_hint or text_hint in txt:
+                        return dlg
+            except Exception:
+                pass
+        return None
+
     def _send_connection_request(self, rec_page, top_sec, rec_name: str, company_name: str, note: str) -> str:
         """
-        Attempts to Connect with an optional personalized note on rec_page.
-        Returns one of: 'connected_with_note', 'connected', 'already_pending', 'already_connected', 'unavailable'.
+        Attempts to Connect with an optional personalized note on rec_page,
+        verifies modal closure & absence of LinkedIn invitation limits, and cleans up dialogs.
+        Returns: 'connected_with_note' | 'connected' | 'already_pending' | 'already_connected' | 'invite_limit' | 'unavailable'.
         """
         try:
             if top_sec.locator("button:has-text('Pending'), span:has-text('Pending')").first.is_visible(timeout=300):
@@ -383,9 +432,11 @@ class LinkedInPremiumTools:
             "a:has-text('Connect'):not(:has-text('Connected'))",
         ]:
             try:
-                loc = top_sec.locator(sel).first
-                if loc.is_visible(timeout=400):
-                    connect_btn = loc
+                for loc in top_sec.locator(sel).all()[:4]:
+                    if loc.is_visible(timeout=350):
+                        connect_btn = loc
+                        break
+                if connect_btn:
                     break
             except Exception:
                 pass
@@ -403,14 +454,14 @@ class LinkedInPremiumTools:
                         "div[role='menu'] [role='menuitem']:has-text('Connect')",
                         "div[role='menu'] li:has-text('Connect')",
                         "div[role='menu'] a:has-text('Connect')",
-                        "div[role='menu'] p:has-text('Connect')",
                         ".artdeco-dropdown__content [role='button']:has-text('Connect')",
                         ".artdeco-dropdown__content li:has-text('Connect')",
-                        ".artdeco-dropdown__content span:has-text('Connect')",
                     ]:
-                        menu_connect = rec_page.locator(m_sel).first
-                        if menu_connect.is_visible(timeout=400):
-                            connect_btn = menu_connect
+                        for menu_connect in rec_page.locator(m_sel).all()[:3]:
+                            if menu_connect.is_visible(timeout=350):
+                                connect_btn = menu_connect
+                                break
+                        if connect_btn:
                             break
                     if not connect_btn:
                         rec_page.keyboard.press("Escape")
@@ -427,53 +478,102 @@ class LinkedInPremiumTools:
                 pass
             return "unavailable"
 
-        connect_btn.click(force=True)
-        rec_page.wait_for_timeout(1500)
-
-        # If LinkedIn asks for recruiter's email to verify knowing them, abort connect cleanly
         try:
-            modal_txt = (rec_page.locator("div[role='dialog']").first.inner_text() or "").lower()
-            if "enter their email" in modal_txt or "verify this member knows you" in modal_txt:
-                rec_page.keyboard.press("Escape")
-                rec_page.wait_for_timeout(400)
-                return "unavailable"
+            connect_btn.click(force=True)
+            rec_page.wait_for_timeout(1200)
+
+            dlg = self._visible_dialog(rec_page, "invitation") or self._visible_dialog(rec_page, "add a note") or self._visible_dialog(rec_page, "knows you")
+            if dlg:
+                modal_txt = (dlg.inner_text() or "").lower()
+                if any(k in modal_txt for k in ("weekly invitation limit", "invitation limit", "reached the weekly")):
+                    return "invite_limit"
+                if "enter their email" in modal_txt or "verify this member knows you" in modal_txt:
+                    return "unavailable"
+
+                # Click 'Add a note' inside visible invitation dialog
+                add_note_btn = dlg.locator("button:has-text('Add a note'), button[aria-label*='Add a note' i]").first
+                if add_note_btn.is_visible(timeout=1500):
+                    try:
+                        add_note_btn.click(timeout=2000)
+                    except Exception:
+                        add_note_btn.dispatch_event("click")
+                    rec_page.wait_for_timeout(800)
+
+                note_box = dlg.locator("textarea, textarea[name='message'], textarea#custom-message").first
+                if note_box.is_visible(timeout=1500):
+                    note_box.click()
+                    note_box.fill(note)
+                    try:
+                        note_box.dispatch_event("input")
+                    except Exception:
+                        pass
+                    rec_page.wait_for_timeout(500)
+                    send_btn = dlg.locator(
+                        "button[aria-label*='Send invitation' i], button:has-text('Send'):not(:has-text('without a note'))"
+                    ).first
+                    if send_btn.is_visible(timeout=1000) and send_btn.is_enabled():
+                        try:
+                            send_btn.click(timeout=2000)
+                        except Exception:
+                            send_btn.click(force=True)
+                        rec_page.wait_for_timeout(1400)
+                        if not self._visible_dialog(rec_page, "invitation") and not self._visible_dialog(rec_page, "add a note"):
+                            return "connected_with_note"
+                        rec_page.wait_for_timeout(800)
+                        if not self._visible_dialog(rec_page, "invitation") and not self._visible_dialog(rec_page, "add a note"):
+                            return "connected_with_note"
+
+                # Fallback: 'Send without a note' ONLY if note textarea didn't open
+                send_plain = dlg.locator("button:has-text('Send without a note')").first
+                if send_plain.is_visible(timeout=600) and send_plain.is_enabled():
+                    try:
+                        send_plain.click(timeout=2000)
+                    except Exception:
+                        send_plain.click(force=True)
+                    rec_page.wait_for_timeout(1200)
+                    if not self._visible_dialog(rec_page, "invitation"):
+                        return "connected"
+
+            # Direct Pending state confirmation on top card even if LinkedIn sent immediately without dialog
+            try:
+                if top_sec.locator("button:has-text('Pending'), span:has-text('Pending')").first.is_visible(timeout=400):
+                    return "connected"
+            except Exception:
+                pass
+            return "unavailable"
+        finally:
+            self._dismiss_profile_dialogs(rec_page)
+
+    def _close_open_chat_bubbles(self, page):
+        """Closes previously open right-hand chat bubbles so newly opened recruiter box cannot be confused with old chats."""
+        try:
+            for close_sel in [
+                "button[data-control-name='overlay.close_conversation_window']",
+                ".msg-overlay-conversation-bubble button[aria-label*='Close' i]",
+            ]:
+                for cb in page.locator(close_sel).all()[:6]:
+                    if cb.is_visible(timeout=100):
+                        cb.click(force=True)
+                        page.wait_for_timeout(150)
         except Exception:
             pass
 
-        add_note_btn = rec_page.locator("div[role='dialog'] button:has-text('Add a note'), button[aria-label*='Add a note']").first
-        if add_note_btn.is_visible(timeout=1500):
-            add_note_btn.click(force=True)
-            rec_page.wait_for_timeout(600)
-
-        note_box = rec_page.locator("div[role='dialog'] textarea, textarea[name='message'], textarea#custom-message").first
-        if note_box.is_visible(timeout=1000):
-            note_box.fill(note)
-            rec_page.wait_for_timeout(400)
-            send_btn = rec_page.locator("div[role='dialog'] button:has-text('Send'), button[aria-label*='Send invitation']").first
-            if send_btn.is_visible(timeout=800) and send_btn.is_enabled():
-                send_btn.click(force=True)
-                rec_page.wait_for_timeout(1000)
-                return "connected_with_note"
-
-        send_plain = rec_page.locator("div[role='dialog'] button:has-text('Send without a note')").first
-        if send_plain.is_visible(timeout=500):
-            send_plain.click(force=True)
-            rec_page.wait_for_timeout(800)
-            return "connected"
-
-        rec_page.keyboard.press("Escape")
-        rec_page.wait_for_timeout(400)
-        return "unavailable"
-
     def _send_direct_message(self, browser_context, rec_page, top_sec, rec_name: str, company_name: str, subject: str, body: str, msg_url: str = "") -> str:
         """
-        Attempts to send a Direct Message (free 1st-degree/Open Profile DM or already-included
-        Premium InMail) to the recruiter. Never spends money or triggers checkout/upgrade modals.
-        Returns one of: 'dm_sent', 'inmail_sent', 'blocked_paid', 'already_messaged', 'unavailable'.
+        Attempts to send a Direct Message / included Premium InMail with strict verification:
+        - Clears stray invite modals & pre-existing chat popups first
+        - Populates React contenteditable reliably (fill + insert_text fallback)
+        - Verifies composer cleared or message appeared in thread AFTER clicking Send (never claims false success!)
+        Returns: 'dm_sent' | 'inmail_sent' | 'blocked_paid' | 'connection_required' | 'already_messaged' | 'failed_unconfirmed' | 'unavailable'.
         """
         msg_page = rec_page
         opened_new_tab = False
+        first_name_low = (rec_name or "").split()[0].lower() if rec_name else ""
         try:
+            # Ensure no leftover Connect modal sits above the Message button
+            self._dismiss_profile_dialogs(rec_page)
+            self._close_open_chat_bubbles(rec_page)
+
             msg_btn = None
             for sel in [
                 "button[aria-label^='Message']",
@@ -482,58 +582,107 @@ class LinkedInPremiumTools:
                 "a:has-text('Message')",
             ]:
                 try:
-                    loc = top_sec.locator(sel).first
-                    if loc.is_visible(timeout=500):
-                        msg_btn = loc
+                    for loc in top_sec.locator(sel).all()[:4]:
+                        if loc.is_visible(timeout=400):
+                            msg_btn = loc
+                            break
+                    if msg_btn:
                         break
                 except Exception:
                     pass
 
             if msg_btn:
+                if not msg_btn.is_enabled():
+                    return "connection_required"
                 msg_btn.click(force=True)
-                rec_page.wait_for_timeout(1800)
+                rec_page.wait_for_timeout(2000)
             elif msg_url:
                 full_msg_url = msg_url if msg_url.startswith("http") else f"https://www.linkedin.com{msg_url}"
                 msg_page = browser_context.new_page()
                 opened_new_tab = True
                 msg_page.goto(full_msg_url, timeout=20000, wait_until="domcontentloaded")
-                msg_page.wait_for_timeout(2000)
+                msg_page.wait_for_timeout(2200)
             else:
                 return "unavailable"
 
             container = None
-            for c_sel in [
-                ".msg-overlay-conversation-bubble",
-                "div[role='dialog']",
-                ".msg-form",
-                "main",
-            ]:
-                try:
-                    c = msg_page.locator(c_sel).last
-                    if c.is_visible(timeout=600):
-                        txt = (c.inner_text() or "").lower()
-                        if any(bad in txt for bad in [
-                            "buy inmail", "purchase", "unlock inmail", "upgrade to",
-                            "try premium", "reactivate premium", "0 inmail", "no inmail credits",
-                            "subscribe", "credit card"
-                        ]):
-                            msg_page.keyboard.press("Escape")
-                            return "blocked_paid"
-                        if c.locator(".msg-form__contenteditable[role='textbox'], div[role='textbox'], textarea[name='message']").first.is_visible(timeout=500):
-                            container = c
+            for _ in range(3):
+                for c_sel in [
+                    ".msg-overlay-conversation-bubble",
+                    "div[role='dialog']:has(.msg-form__contenteditable, [role='textbox'], textarea[name='message'])",
+                    ".msg-form",
+                    "main:has(.msg-form__contenteditable, textarea[name='message'])",
+                ]:
+                    try:
+                        for c in msg_page.locator(c_sel).all():
+                            if not c.is_visible(timeout=400):
+                                continue
+                            txt = (c.inner_text() or "").lower()
+                            if any(bad in txt for bad in [
+                                "buy inmail", "purchase", "unlock inmail", "upgrade to",
+                                "try premium", "reactivate premium", "0 inmail", "no inmail credits",
+                                "subscribe", "credit card"
+                            ]):
+                                msg_page.keyboard.press("Escape")
+                                return "blocked_paid"
+                            if "add a note to your invitation" in txt:
+                                continue
+                            # Skip stale/unrelated chat bubbles belonging to a different person
+                            if first_name_low and len(first_name_low) >= 3:
+                                hdr_low = ""
+                                for hsel in ("header", "h2", "h3", ".msg-overlay-bubble-header__title", ".msg-entity-lockup__entity-title"):
+                                    try:
+                                        hl = c.locator(hsel).first
+                                        if hl.is_visible(timeout=100):
+                                            hdr_low += " " + (hl.inner_text() or "").lower()
+                                    except Exception:
+                                        pass
+                                if hdr_low.strip() and first_name_low not in hdr_low and "new message" not in hdr_low and "inmail" not in hdr_low:
+                                    continue
+                            tb = c.locator(".msg-form__contenteditable[role='textbox'], div[role='textbox'], textarea[name='message']").first
+                            if tb.is_visible(timeout=300):
+                                container = c
+                                break
+                        if container:
                             break
-                except Exception:
-                    pass
+                    except Exception:
+                        pass
+                if container:
+                    break
+                msg_page.wait_for_timeout(600)
 
             if not container:
+                # Check if an upgrade / connection-required modal appeared instead
+                dlg = self._visible_dialog(msg_page)
+                if dlg:
+                    dt = (dlg.inner_text() or "").lower()
+                    if any(k in dt for k in ("buy inmail", "upgrade", "premium", "credits")):
+                        msg_page.keyboard.press("Escape")
+                        return "blocked_paid"
+                    if "connect" in dt or "1st" in dt:
+                        msg_page.keyboard.press("Escape")
+                        return "connection_required"
                 msg_page.keyboard.press("Escape")
                 return "unavailable"
 
             try:
                 hist_txt = (container.inner_text() or "").lower()
-                if "pratham sharma" in hist_txt and "just applied for" in hist_txt:
+                if "pratham sharma" in hist_txt and "just applied for" in hist_txt and company_name.lower() in hist_txt:
                     msg_page.keyboard.press("Escape")
                     return "already_messaged"
+                # If messaging an unrelated thread accidentally, abort cleanly
+                if first_name_low and len(first_name_low) >= 3:
+                    hdr_txt = ""
+                    for hsel in ("header", "h2", "h3", ".msg-overlay-bubble-header__title", ".msg-entity-lockup__entity-title"):
+                        try:
+                            hl = container.locator(hsel).first
+                            if hl.is_visible(timeout=100):
+                                hdr_txt += " " + (hl.inner_text() or "").lower()
+                        except Exception:
+                            pass
+                    if hdr_txt.strip() and first_name_low not in hdr_txt and "new message" not in hdr_txt and "inmail" not in hdr_txt:
+                        print(f"  ⚠️ [DM Safety] Open chat header '{hdr_txt.strip()[:40]}' != recruiter '{rec_name}' — skipping to avoid misdirected DM.")
+                        return "unavailable"
             except Exception:
                 pass
 
@@ -551,27 +700,94 @@ class LinkedInPremiumTools:
                 pass
 
             msg_box = container.locator(".msg-form__contenteditable[role='textbox'], div[role='textbox'], textarea[name='message']").first
-            msg_box.click()
-            msg_box.fill(body)
-            msg_page.wait_for_timeout(500)
+            msg_box.click(force=True)
+            msg_page.wait_for_timeout(200)
+            try:
+                msg_box.fill("")
+                msg_box.fill(body)
+            except Exception:
+                pass
+            msg_page.wait_for_timeout(250)
+
+            # Fallback for React/ProseMirror contenteditable if .fill() didn't populate state
+            try:
+                entered = (msg_box.inner_text() or "").strip() if msg_box.evaluate("el => el.tagName.toLowerCase()") != "textarea" else (msg_box.input_value() or "").strip()
+            except Exception:
+                entered = ""
+            if len(entered) < 15:
+                msg_box.click(force=True)
+                try:
+                    msg_page.keyboard.insert_text(body)
+                except Exception:
+                    msg_page.keyboard.type(body[:400])
+                msg_page.wait_for_timeout(300)
 
             send_btn = container.locator(
-                "button.msg-form__send-button, button[type='submit']:has-text('Send'), button:has-text('Send')"
+                "button.msg-form__send-button, button[type='submit']:has-text('Send'), "
+                "form button:has-text('Send'):not(:has-text('without a note')), "
+                "button[aria-label='Send']:not(:has-text('without a note'))"
             ).first
-            if send_btn.is_visible(timeout=800) and send_btn.is_enabled():
-                send_btn.click(force=True)
-                msg_page.wait_for_timeout(1200)
+            if not (send_btn.is_visible(timeout=800) and send_btn.is_enabled()):
+                msg_page.keyboard.press("Escape")
+                return "unavailable"
+
+            send_btn.click(force=True)
+            msg_page.wait_for_timeout(1500)
+
+            # POST-SEND VERIFICATION: confirm delivery before claiming sent!
+            snippet = body.strip().splitlines()[0][:28].lower()
+            verified = False
+            for _ in range(4):
                 try:
-                    close_b = container.locator("button[data-control-name='overlay.close_conversation_window'], button[aria-label*='Close']").first
-                    if close_b.is_visible(timeout=400):
-                        close_b.click(force=True)
+                    page_err = (msg_page.locator("[role='alert'], .artdeco-inline-feedback--error, .msg-s-event-listitem--error").first.inner_text(timeout=150) or "").lower()
+                    if any(err in page_err for err in ("couldn't be sent", "failed to send", "unable to send", "something went wrong", "message limit")):
+                        print(f"  ❌ [DM Error] LinkedIn rejected message: {page_err[:80]}")
+                        return "failed_unconfirmed"
                 except Exception:
                     pass
-                return "inmail_sent" if is_inmail else "dm_sent"
 
-            msg_page.keyboard.press("Escape")
-            return "unavailable"
-        except Exception:
+                # Signal 1: InMail dialog closed or composer disappeared
+                try:
+                    if not msg_box.is_visible(timeout=200):
+                        verified = True
+                        break
+                except Exception:
+                    verified = True
+                    break
+
+                # Signal 2: Composer cleared after Send
+                try:
+                    rem = (msg_box.inner_text() or "").strip() if msg_box.evaluate("el => el.tagName.toLowerCase()") != "textarea" else (msg_box.input_value() or "").strip()
+                    if len(rem) == 0:
+                        verified = True
+                        break
+                except Exception:
+                    pass
+
+                # Signal 3: Sent snippet visible inside thread list
+                try:
+                    list_txt = (container.locator(".msg-s-message-list, .msg-s-message-list-container").first.inner_text(timeout=150) or "").lower()
+                    if snippet and snippet in list_txt:
+                        verified = True
+                        break
+                except Exception:
+                    pass
+
+                msg_page.wait_for_timeout(450)
+
+            if not verified:
+                print(f"  ⚠️ [DM Unconfirmed] Clicked Send for {rec_name} but composer did not clear / message not confirmed in thread.")
+                return "failed_unconfirmed"
+
+            try:
+                close_b = container.locator("button[data-control-name='overlay.close_conversation_window'], button[aria-label*='Close']").first
+                if close_b.is_visible(timeout=400):
+                    close_b.click(force=True)
+            except Exception:
+                pass
+            return "inmail_sent" if is_inmail else "dm_sent"
+        except Exception as e:
+            print(f"  ⚠️ [DM Exception] {rec_name}: {e}")
             return "unavailable"
         finally:
             if opened_new_tab and msg_page:
@@ -649,6 +865,8 @@ class LinkedInPremiumTools:
             print(f"  📝 [Semi-Auto] Saved personalized note & DM draft for {rec_name} -> data/outreach_drafts.md")
             return False
 
+        # Ensure daily rollover happens cleanly if run spans midnight or starts on a new day
+        self.db.ensure_daily_rollover()
         today_sent = self.db.get_today_outreach_count()
         if today_sent >= max_daily or self.session_outreach_count >= self.max_outreach_per_session:
             self.db.record_outreach(
@@ -665,7 +883,10 @@ class LinkedInPremiumTools:
             return False
 
         rec_page = None
-        any_sent = False
+        conn_sent = False
+        dm_sent = False
+        conn_res = "unavailable"
+        dm_res = "unavailable"
         try:
             rec_page = browser_context.new_page()
             rec_page.goto(profile_url, timeout=20000, wait_until="domcontentloaded")
@@ -676,50 +897,82 @@ class LinkedInPremiumTools:
             # Step 1: Connect + Personalized Note
             conn_res = self._send_connection_request(rec_page, top_sec, rec_name, company_name, note)
             if conn_res == "connected_with_note":
-                print(f"  🌟 [CONNECT + NOTE] Sent connection request + note to {rec_name} ({company_name})!")
-                any_sent = True
+                print(f"  🌟 [CONNECT + NOTE] Verified invitation + note sent to {rec_name} ({company_name})!")
+                conn_sent = True
             elif conn_res == "connected":
-                print(f"  🤝 [CONNECT] Sent connection request to {rec_name} ({company_name})!")
-                any_sent = True
+                print(f"  🤝 [CONNECT] Verified invitation sent to {rec_name} ({company_name})!")
+                conn_sent = True
+            elif conn_res == "invite_limit":
+                print(f"  ⚠️ [CONNECT BLOCKED] LinkedIn weekly invitation limit reached while contacting {rec_name}.")
             elif conn_res in ("already_pending", "already_connected"):
-                print(f"  ℹ️ [Premium] {rec_name} status: {conn_res}.")
+                print(f"  ℹ️ [Premium] {rec_name} connection status: {conn_res}.")
+            else:
+                print(f"  ℹ️ [CONNECT] Could not connect with {rec_name} (status: {conn_res}).")
 
-            # Step 2: Direct Message (try messaging recruiter directly too!)
+            # Step 2: Direct Message (verified post-send delivery)
             dm_res = self._send_direct_message(
                 browser_context, rec_page, top_sec, rec_name, company_name, subject, dm_body, msg_url=msg_url
             )
             if dm_res == "dm_sent":
-                print(f"  💬 [MESSAGE SENT] Messaged {rec_name} ({company_name}) directly!")
-                any_sent = True
+                print(f"  💬 [MESSAGE VERIFIED] Delivered DM to {rec_name} ({company_name})!")
+                dm_sent = True
             elif dm_res == "inmail_sent":
-                print(f"  📩 [INMAIL SENT] Sent Premium InMail message to {rec_name} ({company_name})!")
-                any_sent = True
+                print(f"  📩 [INMAIL VERIFIED] Delivered Premium InMail to {rec_name} ({company_name})!")
+                dm_sent = True
             elif dm_res == "blocked_paid":
                 print(f"  ℹ️ [Message] Skipped paid/upgrade InMail gate for {rec_name} (FreeGuard).")
+            elif dm_res == "connection_required":
+                print(f"  ℹ️ [Message] Messaging {rec_name} requires 1st-degree connection.")
+            elif dm_res == "already_messaged":
+                print(f"  ℹ️ [Message] Already messaged {rec_name} earlier in this thread.")
+            else:
+                print(f"  ⚠️ [MESSAGE NOT SENT] DM to {rec_name} failed or unconfirmed ({dm_res}).")
 
-            if any_sent:
-                self._save_sent_url(clean_key)
+            if conn_sent and dm_sent:
+                action_type = "connect_and_dm"
+            elif dm_sent:
+                action_type = "dm_only"
+            elif conn_sent:
+                action_type = "connect_only"
+            else:
+                action_type = f"failed:{conn_res}/{dm_res}"
+
+            if conn_sent or dm_sent:
+                if dm_sent or (conn_sent and dm_res in ("blocked_paid", "connection_required")):
+                    self._save_sent_url(clean_key)
                 self.session_outreach_count += 1
                 self.db.record_outreach(
                     profile_url=clean_key,
                     recruiter_name=rec_name,
                     company=company_name,
                     job_title=job_title,
-                    action_type="connect_and_dm",
+                    action_type=action_type,
                     note_text=note,
                     dm_text=dm_body,
                     status="sent",
                 )
-                print(f"  📊 [Outreach Progress] {self.session_outreach_count}/{self.max_outreach_per_session} recruiters contacted")
+                self.db.increment_daily_counter("outreach_sent_today")
+                print(f"  📊 [Outreach Progress] {self.session_outreach_count}/{self.max_outreach_per_session} | Action: {action_type}")
                 return True
 
-            if conn_res in ("already_pending", "already_connected"):
+            if dm_res == "already_messaged" or (conn_res in ("already_pending", "already_connected") and dm_res in ("blocked_paid", "connection_required")):
                 self._save_sent_url(clean_key)
                 return False
 
-            print(f"  ℹ️ [Premium] Saved {rec_name} lead (Connect/Message buttons locked or gated).")
+            # Honest failure logging (never claims 'sent')
+            self.db.record_outreach(
+                profile_url=clean_key,
+                recruiter_name=rec_name,
+                company=company_name,
+                job_title=job_title,
+                action_type=action_type,
+                note_text=note,
+                dm_text=dm_body,
+                status="failed",
+            )
+            print(f"  ℹ️ [Premium] Saved {rec_name} lead as failed ({conn_res} / {dm_res}); NOT marked as sent.")
         except Exception as e:
-            print(f"  ℹ️ [Premium] Recruiter outreach skipped ({e}); lead saved.")
+            print(f"  ℹ️ [Premium] Recruiter outreach error ({e}); lead saved without marking sent.")
         finally:
             if rec_page:
                 try:

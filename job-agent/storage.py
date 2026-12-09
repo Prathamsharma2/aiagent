@@ -1,7 +1,33 @@
+import glob
 import json
 import os
 import sqlite3
 import time
+
+
+def clean_chrome_profile_state(session_dir: str):
+    """Clears stale Chromium locks and crash flags so Chrome never shows 'Restore pages?' on next-day runs."""
+    if not session_dir:
+        return
+    os.makedirs(session_dir, exist_ok=True)
+    for lock_file in glob.glob(os.path.join(session_dir, "Singleton*")):
+        try:
+            os.remove(lock_file)
+        except Exception:
+            pass
+    prefs_path = os.path.join(session_dir, "Default", "Preferences")
+    if os.path.exists(prefs_path):
+        try:
+            with open(prefs_path, "r", encoding="utf-8") as f:
+                prefs = json.load(f)
+            if isinstance(prefs, dict):
+                prof = prefs.setdefault("profile", {})
+                prof["exit_type"] = "Normal"
+                prof["exited_cleanly"] = True
+                with open(prefs_path, "w", encoding="utf-8") as f:
+                    json.dump(prefs, f)
+        except Exception:
+            pass
 
 
 class JobDatabase:
@@ -97,7 +123,18 @@ class JobDatabase:
                     flag_date TEXT,
                     flag_value TEXT
                 );
+                CREATE TABLE IF NOT EXISTS daily_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    active_date TEXT,
+                    easy_apply_limit_hit INTEGER DEFAULT 0,
+                    easy_applied_today INTEGER DEFAULT 0,
+                    external_applied_today INTEGER DEFAULT 0,
+                    outreach_sent_today INTEGER DEFAULT 0,
+                    current_phase TEXT DEFAULT 'PHASE_1_EASY_APPLY',
+                    updated_at TEXT
+                );
             """)
+        self.ensure_daily_rollover()
 
     def _migrate_legacy_json(self):
         """Migrates existing applied_job_ids.json, application_history.json, and outreach JSON once."""
@@ -324,12 +361,12 @@ class JobDatabase:
         except Exception:
             pass
 
-    def get_today_outreach_count(self) -> int:
-        today = time.strftime("%Y-%m-%d")
+    def get_today_outreach_count(self, target_date: str = None) -> int:
+        today = target_date or time.strftime("%Y-%m-%d")
         try:
             with self._connect() as conn:
                 row = conn.execute(
-                    "SELECT COUNT(*) FROM outreach_log WHERE status IN ('sent', 'dm_sent', 'inmail_sent', 'connected') AND created_at LIKE ?",
+                    "SELECT COUNT(*) FROM outreach_log WHERE status IN ('sent', 'dm_sent', 'inmail_sent', 'connected_with_note', 'connected') AND created_at LIKE ?",
                     (f"{today}%",),
                 ).fetchone()
                 return int(row[0] or 0) if row else 0
@@ -427,21 +464,122 @@ class JobDatabase:
             pass
         return report
 
-    def mark_easy_apply_limit_today(self):
-        """Records today's date in SQLite so restarts today skip straight to External ATS jobs."""
-        today = time.strftime("%Y-%m-%d")
+    def ensure_daily_rollover(self, target_date: str = None) -> bool:
+        """
+        Ensures daily counters and Easy Apply limit state belong strictly to `today`.
+        When a new calendar day begins, resets ONLY daily counters/flags & phase back to
+        PHASE_1_EASY_APPLY while preserving all historical applications, outreach_log,
+        manual_queue, qa_cache, and unknown_questions. Returns True if rolled over.
+        """
+        today = target_date or time.strftime("%Y-%m-%d")
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT active_date FROM daily_state WHERE id = 1"
+                ).fetchone()
+                if row is None:
+                    # Initialize from any matching today flag if present
+                    flag_row = conn.execute(
+                        "SELECT flag_date, flag_value FROM daily_flags WHERE flag_key = 'easy_apply_daily_limit'"
+                    ).fetchone()
+                    hit_today = 1 if (flag_row and flag_row[0] == today and flag_row[1] == "1") else 0
+                    phase = "PHASE_2_NORMAL" if hit_today else "PHASE_1_EASY_APPLY"
+                    conn.execute(
+                        """INSERT INTO daily_state
+                        (id, active_date, easy_apply_limit_hit, easy_applied_today, external_applied_today, outreach_sent_today, current_phase, updated_at)
+                        VALUES (1, ?, ?, 0, 0, ?, ?, ?)""",
+                        (today, hit_today, self.get_today_outreach_count(today), phase, now),
+                    )
+                    if flag_row and flag_row[0] != today:
+                        conn.execute("DELETE FROM daily_flags WHERE flag_key = 'easy_apply_daily_limit'")
+                    return False
+
+                if row[0] != today:
+                    conn.execute(
+                        """UPDATE daily_state SET
+                            active_date = ?,
+                            easy_apply_limit_hit = 0,
+                            easy_applied_today = 0,
+                            external_applied_today = 0,
+                            outreach_sent_today = 0,
+                            current_phase = 'PHASE_1_EASY_APPLY',
+                            updated_at = ?
+                        WHERE id = 1""",
+                        (today, now),
+                    )
+                    conn.execute("DELETE FROM daily_flags WHERE flag_key = 'easy_apply_daily_limit'")
+                    print(f"\n📅 [NEW DAY ROLLOVER] Date changed ({row[0]} -> {today}). Reset daily counters & restored PHASE_1_EASY_APPLY (all history preserved).")
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def get_daily_state(self, target_date: str = None) -> dict:
+        today = target_date or time.strftime("%Y-%m-%d")
+        self.ensure_daily_rollover(today)
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT active_date, easy_apply_limit_hit, easy_applied_today, external_applied_today, outreach_sent_today, current_phase FROM daily_state WHERE id = 1"
+                ).fetchone()
+                if row:
+                    return {
+                        "active_date": row[0],
+                        "easy_apply_limit_hit": bool(row[1]),
+                        "easy_applied_today": int(row[2] or 0),
+                        "external_applied_today": int(row[3] or 0),
+                        "outreach_sent_today": int(row[4] or 0),
+                        "current_phase": row[5] or "PHASE_1_EASY_APPLY",
+                    }
+        except Exception:
+            pass
+        return {
+            "active_date": today,
+            "easy_apply_limit_hit": False,
+            "easy_applied_today": 0,
+            "external_applied_today": 0,
+            "outreach_sent_today": 0,
+            "current_phase": "PHASE_1_EASY_APPLY",
+        }
+
+    def increment_daily_counter(self, field: str, target_date: str = None):
+        allowed = {"easy_applied_today", "external_applied_today", "outreach_sent_today"}
+        if field not in allowed:
+            return
+        today = target_date or time.strftime("%Y-%m-%d")
+        self.ensure_daily_rollover(today)
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    f"UPDATE daily_state SET {field} = COALESCE({field}, 0) + 1, updated_at = ? WHERE id = 1 AND active_date = ?",
+                    (time.strftime("%Y-%m-%d %H:%M:%S"), today),
+                )
+        except Exception:
+            pass
+
+    def mark_easy_apply_limit_today(self, target_date: str = None):
+        """Records today's Easy Apply daily limit in SQLite (auto-resets on next calendar day)."""
+        today = target_date or time.strftime("%Y-%m-%d")
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
+        self.ensure_daily_rollover(today)
         try:
             with self._connect() as conn:
                 conn.execute(
                     "INSERT OR REPLACE INTO daily_flags (flag_key, flag_date, flag_value) VALUES (?, ?, ?)",
                     ("easy_apply_daily_limit", today, "1"),
                 )
+                conn.execute(
+                    "UPDATE daily_state SET easy_apply_limit_hit = 1, current_phase = 'PHASE_2_NORMAL', updated_at = ? WHERE id = 1",
+                    (now,),
+                )
         except Exception:
             pass
 
-    def is_easy_apply_limit_active_today(self) -> bool:
-        """Returns True if LinkedIn's Easy Apply daily limit was already hit today."""
-        today = time.strftime("%Y-%m-%d")
+    def is_easy_apply_limit_active_today(self, target_date: str = None) -> bool:
+        """Returns True only if LinkedIn's Easy Apply daily limit was genuinely hit today."""
+        today = target_date or time.strftime("%Y-%m-%d")
+        self.ensure_daily_rollover(today)
         try:
             with self._connect() as conn:
                 row = conn.execute(
@@ -456,6 +594,10 @@ class JobDatabase:
         try:
             with self._connect() as conn:
                 conn.execute("DELETE FROM daily_flags WHERE flag_key = 'easy_apply_daily_limit'")
+                conn.execute(
+                    "UPDATE daily_state SET easy_apply_limit_hit = 0, current_phase = 'PHASE_1_EASY_APPLY', updated_at = ? WHERE id = 1",
+                    (time.strftime("%Y-%m-%d %H:%M:%S"),),
+                )
         except Exception:
             pass
 

@@ -13,7 +13,7 @@ from linkedin_premium import LinkedInPremiumTools
 from external_ats_applier import ExternalATSApplier
 from ai_brain import LocalAIBrain, ApplicationTracker
 from job_intelligence import explain_decision, recommend_resume, score_job_match
-from storage import JobDatabase
+from storage import JobDatabase, clean_chrome_profile_state
 
 class JobApplier:
     def __init__(self, use_tor=False, cover_letter_gen=None, resume_router=None, lock_resume=False, allow_external=False):
@@ -51,7 +51,7 @@ class JobApplier:
             return False
         try:
             url_low = (target.url or "").lower()
-            if any(k in url_low for k in ("/checkpoint/", "/challenge/", "security-verification", "authwall")):
+            if any(k in url_low for k in ("/checkpoint/", "/challenge/", "security-verification")):
                 self.security_triggered = True
                 print("\n🛑 [SECURITY KILL SWITCH] LinkedIn security/checkpoint page detected! Halting session safely to protect your account.")
                 return True
@@ -100,26 +100,29 @@ class JobApplier:
             Stealth().apply_stealth_sync(self.page)
         except Exception:
             pass
+        if self.db.ensure_daily_rollover():
+            self.easy_apply_limit_reached = False
         self.ensure_login()
 
     def start_session(self, headless=False):
-        """Starts a persistent browser session and keeps it open."""
+        """Starts a persistent browser session cleanly (no 'Restore pages?' crash bubble or stale tabs)."""
         if self.browser_context:
             return
 
         if not self.playwright:
             self.playwright = sync_playwright().start()
         self.owns_session = True
-        
+
         session_dir = os.path.join(self.data_dir, "browser_session")
-        import glob
-        for lock_file in glob.glob(os.path.join(session_dir, "Singleton*")):
-            try:
-                os.remove(lock_file)
-            except Exception:
-                pass
-        
-        browser_args = ["--disable-blink-features=AutomationControlled"]
+        clean_chrome_profile_state(session_dir)
+
+        browser_args = [
+            "--disable-blink-features=AutomationControlled",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-session-crashed-bubble",
+            "--hide-crash-restore-bubble",
+        ]
         if self.use_tor:
             browser_args.append("--proxy-server=socks5://127.0.0.1:9050")
 
@@ -130,9 +133,16 @@ class JobApplier:
             args=browser_args,
             user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         )
-        self.page = self.browser_context.pages[0] if self.browser_context.pages else self.browser_context.new_page()
+        # Close leftover stale tabs from previous interrupted runs so only 1 clean tab stays active
+        pages = list(self.browser_context.pages)
+        self.page = pages[0] if pages else self.browser_context.new_page()
+        for stale_p in pages[1:]:
+            try:
+                stale_p.close()
+            except Exception:
+                pass
         Stealth().apply_stealth_sync(self.page)
-        
+
         self.ensure_login()
 
     def ensure_login(self):
@@ -863,6 +873,8 @@ class JobApplier:
         No unnecessary reloads during iteration.
         Returns the number of successfully submitted applications.
         """
+        if self.db.ensure_daily_rollover():
+            self.easy_apply_limit_reached = False
         if not self.browser_context:
             self.start_session()
         try:
@@ -874,6 +886,12 @@ class JobApplier:
         try:
             self.page.goto(search_url, timeout=45000, wait_until="domcontentloaded")
             time.sleep(3)
+            cur_u = (self.page.url or "").lower()
+            if any(k in cur_u for k in ("/login", "/uas/login", "/authwall")):
+                print("🔐 Session expired on new run/day — verifying LinkedIn login...")
+                self.ensure_login()
+                self.page.goto(search_url, timeout=45000, wait_until="domcontentloaded")
+                time.sleep(3)
         except Exception as e:
             print(f"📊 Status: FAILED (Navigation Error: {e})")
             return 0
@@ -1361,6 +1379,7 @@ class JobApplier:
                             if submitted_ext:
                                 if jid != "unknown":
                                     self.mark_job_applied(jid, title)
+                                self.db.increment_daily_counter("external_applied_today")
                                 applied_count += 1
                                 print(f"  ✅ Externally applied to '{title}' ({ext_status})! Total on this page: {applied_count}")
                                 contacted = False
@@ -1435,6 +1454,7 @@ class JobApplier:
                 if submitted:
                     if jid != "unknown":
                         self.mark_job_applied(jid, title)
+                    self.db.increment_daily_counter("easy_applied_today")
                     applied_count += 1
                     print(f"  ✅ Applied to '{title}'! Total on this page: {applied_count}")
                     contacted = False

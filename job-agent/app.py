@@ -1,4 +1,5 @@
 import os
+import signal
 import sys
 import time
 import glob
@@ -12,7 +13,7 @@ from wwr_applier import WWRApplier
 from cover_letter import CoverLetterGenerator
 from free_guard import FreeGuard
 from profile_loader import get_user_data_dict, load_profile
-from storage import JobDatabase
+from storage import JobDatabase, clean_chrome_profile_state
 
 def get_user_data(cover_letter="", resume_path=""):
     """
@@ -22,13 +23,8 @@ def get_user_data(cover_letter="", resume_path=""):
 
 
 def _launch_shared_chrome(session_dir):
-    """Launches one persistent Chrome window with stealth so LinkedIn & Naukri run together cleanly."""
-    os.makedirs(session_dir, exist_ok=True)
-    for lock_file in glob.glob(os.path.join(session_dir, "Singleton*")):
-        try:
-            os.remove(lock_file)
-        except Exception:
-            pass
+    """Launches one persistent Chrome window cleanly (no Restore-pages bubble or leftover tabs)."""
+    clean_chrome_profile_state(session_dir)
 
     pw = sync_playwright().start()
     ctx = pw.chromium.launch_persistent_context(
@@ -38,19 +34,41 @@ def _launch_shared_chrome(session_dir):
         args=[
             "--disable-blink-features=AutomationControlled",
             "--no-sandbox",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-session-crashed-bubble",
+            "--hide-crash-restore-bubble",
             "--disable-infobars",
             "--disable-dev-shm-usage",
             "--window-size=1280,850"
         ],
         user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     )
+    # Close stale leftover tabs from any previous day/run
+    for stale_p in list(ctx.pages)[1:]:
+        try:
+            stale_p.close()
+        except Exception:
+            pass
     return pw, ctx
 
 
+def _sigterm_handler(_signum, _frame):
+    raise KeyboardInterrupt()
+
+
 def run_agent():
+    try:
+        signal.signal(signal.SIGTERM, _sigterm_handler)
+    except Exception:
+        pass
+    db = JobDatabase()
+    db.ensure_daily_rollover()
+    daily = db.get_daily_state()
     print("=" * 60)
     print("🤖 AI JOB APPLICATION HUNTER (100% FREE GUARANTEE)")
     print("🛡️ FreeGuard Active: Automatically skips any paid job or service")
+    print(f"📅 Active Date: {daily['active_date']} | Phase: {daily['current_phase']} | Easy Today: {daily['easy_applied_today']} | Ext Today: {daily['external_applied_today']} | Outreach Today: {daily['outreach_sent_today']}")
     print("=" * 60)
 
     # 1. Determine platform, track, and optional external-only start
