@@ -426,49 +426,98 @@ class LinkedInPremiumTools:
             pass
 
         connect_btn = None
-        for sel in [
-            "button[aria-label*='Invite'][aria-label*='connect' i]",
-            "a[aria-label*='Invite'][aria-label*='connect' i]",
-            "button:has-text('Connect'):not(:has-text('Connected'))",
-            "a:has-text('Connect'):not(:has-text('Connected'))",
-        ]:
-            try:
-                for loc in top_sec.locator(sel).all()[:4]:
-                    if loc.is_visible(timeout=350):
-                        connect_btn = loc
-                        break
-                if connect_btn:
-                    break
-            except Exception:
-                pass
 
-        # Fallback: open 'More' actions menu inside top profile card
-        if not connect_btn:
+        def _is_valid_connect_el(loc):
             try:
-                more_btn = top_sec.locator(
-                    "button[aria-label='More'], button[aria-label='More actions'], button:has-text('More')"
-                ).first
-                if more_btn.is_visible(timeout=600):
-                    more_btn.click(force=True)
-                    rec_page.wait_for_timeout(900)
-                    for m_sel in [
-                        "div[role='menu'] [role='menuitem']:has-text('Connect')",
-                        "div[role='menu'] li:has-text('Connect')",
-                        "div[role='menu'] a:has-text('Connect')",
-                        ".artdeco-dropdown__content [role='button']:has-text('Connect')",
-                        ".artdeco-dropdown__content li:has-text('Connect')",
-                    ]:
-                        for menu_connect in rec_page.locator(m_sel).all()[:3]:
-                            if menu_connect.is_visible(timeout=350):
-                                connect_btn = menu_connect
-                                break
-                        if connect_btn:
-                            break
-                    if not connect_btn:
-                        rec_page.keyboard.press("Escape")
-                        rec_page.wait_for_timeout(300)
+                if not loc.is_visible(timeout=300):
+                    return False
+                txt = (loc.inner_text() or "").strip().lower()
+                aria = (loc.get_attribute("aria-label") or "").strip().lower()
+                combined = f"{txt} {aria}"
+                if any(bad in combined for bad in [
+                    "connected", "remove connection", "disconnect", "pending",
+                    "mutual connection", "followers", "following"
+                ]):
+                    return False
+                return txt == "connect" or ("invite" in aria and "connect" in aria) or (not txt and "connect" in aria)
             except Exception:
-                pass
+                return False
+
+        search_scopes = [top_sec]
+        try:
+            main_loc = rec_page.locator("main").first
+            if main_loc.count() > 0:
+                search_scopes.append(main_loc)
+        except Exception:
+            pass
+
+        for scope in search_scopes:
+            for sel in [
+                "button[aria-label*='Invite'][aria-label*='connect' i]",
+                "a[aria-label*='Invite'][aria-label*='connect' i]",
+                "div[role='button'][aria-label*='Invite'][aria-label*='connect' i]",
+                "button:has-text('Connect'):not(:has-text('Connected'))",
+                "a:has-text('Connect'):not(:has-text('Connected'))",
+            ]:
+                try:
+                    for loc in scope.locator(sel).all()[:4]:
+                        if _is_valid_connect_el(loc):
+                            connect_btn = loc
+                            break
+                    if connect_btn:
+                        break
+                except Exception:
+                    pass
+            if connect_btn:
+                break
+
+        # Fallback: open 'More' actions menu inside top profile card / main
+        if not connect_btn:
+            for scope in search_scopes:
+                try:
+                    for more_sel in [
+                        "button[aria-label='More actions']",
+                        "button[aria-label='More']",
+                        "button[aria-label*='More actions' i]",
+                        "div[role='button'][aria-label*='More' i]",
+                        "button:has-text('More')",
+                    ]:
+                        more_btn = scope.locator(more_sel).first
+                        if more_btn.count() > 0 and more_btn.is_visible(timeout=500):
+                            more_btn.click(force=True)
+                            rec_page.wait_for_timeout(900)
+                            for _ in range(3):
+                                for m_sel in [
+                                    "div[role='menu'] [aria-label*='Invite'][aria-label*='connect' i]",
+                                    "div[role='menu'] [role='menuitem']:has-text('Connect')",
+                                    "div[role='menu'] li:has-text('Connect')",
+                                    "div[role='menu'] a:has-text('Connect')",
+                                    "div[role='menu'] div:has-text('Connect')",
+                                    "div[role='menu'] span:has-text('Connect')",
+                                    ".artdeco-dropdown__content [aria-label*='Invite'][aria-label*='connect' i]",
+                                    ".artdeco-dropdown__content [role='button']:has-text('Connect')",
+                                    ".artdeco-dropdown__content .artdeco-dropdown__item:has-text('Connect')",
+                                    ".artdeco-dropdown__content li:has-text('Connect')",
+                                    ".artdeco-dropdown__content div:has-text('Connect')",
+                                    ".artdeco-dropdown__content span:has-text('Connect')",
+                                ]:
+                                    for menu_connect in rec_page.locator(m_sel).all()[:5]:
+                                        if _is_valid_connect_el(menu_connect):
+                                            connect_btn = menu_connect
+                                            break
+                                    if connect_btn:
+                                        break
+                                if connect_btn:
+                                    break
+                                rec_page.wait_for_timeout(400)
+                            if not connect_btn:
+                                rec_page.keyboard.press("Escape")
+                                rec_page.wait_for_timeout(300)
+                            break
+                    if connect_btn:
+                        break
+                except Exception:
+                    pass
 
         if not connect_btn:
             try:
@@ -715,15 +764,28 @@ class LinkedInPremiumTools:
                             if not c.is_visible(timeout=400):
                                 continue
                             txt = (c.inner_text() or "").lower()
-                            if any(bad in txt for bad in [
-                                "buy inmail", "purchase", "unlock inmail", "upgrade to",
-                                "try premium", "reactivate premium", "0 inmail", "no inmail credits",
-                                "subscribe", "credit card"
-                            ]):
-                                msg_page.keyboard.press("Escape")
-                                return "blocked_paid"
                             if "add a note to your invitation" in txt:
                                 continue
+                            has_editable_tb = False
+                            try:
+                                tb_probe = c.locator(
+                                    ".msg-form__contenteditable, div[role='textbox'], textarea[name='message']"
+                                ).first
+                                has_editable_tb = tb_probe.count() > 0 and tb_probe.is_visible(timeout=250)
+                            except Exception:
+                                has_editable_tb = False
+                            strict_paywall = any(bad in txt for bad in [
+                                "0 inmail", "0 left", "0 available", "no inmail credits",
+                                "out of inmail", "buy inmail credits", "purchase inmail",
+                                "unlock inmail"
+                            ])
+                            soft_paywall = (not has_editable_tb) and any(bad in txt for bad in [
+                                "buy inmail", "purchase", "upgrade to",
+                                "try premium", "reactivate premium", "subscribe", "credit card"
+                            ])
+                            if strict_paywall or soft_paywall:
+                                msg_page.keyboard.press("Escape")
+                                return "blocked_paid"
                             # Skip stale/unrelated chat bubbles belonging to a different person
                             if first_name_low and len(first_name_low) >= 3:
                                 hdr_low = ""
@@ -987,9 +1049,53 @@ class LinkedInPremiumTools:
         try:
             rec_page = browser_context.new_page()
             rec_page.goto(profile_url, timeout=20000, wait_until="domcontentloaded")
-            rec_page.wait_for_timeout(2500)
 
-            top_sec = rec_page.locator("main section:has(h1), main section.artdeco-card, main section").first
+            # Wait up to ~5.0s for strong LinkedIn SPA top profile card / action buttons to hydrate.
+            # Never match weak fallback banners inside the wait loop — wait for real profile actions or h1+buttons.
+            top_sec = None
+            strong_selectors = [
+                "main section:has(button[aria-label*='Invite'][aria-label*='connect' i])",
+                "main section:has(button:has-text('Connect'))",
+                "main section:has(button:has-text('Pending'))",
+                "main section:has(button[aria-label^='Message' i])",
+                "main div[componentkey]:has(button[aria-label*='connect' i], button:has-text('Connect'), button:has-text('Pending'), button:has-text('Message'))",
+                "main section:has(h1):has(button[aria-label^='Message' i], button[aria-label*='More' i], button:has-text('Connect'), button:has-text('Pending'), button:has-text('More'), button:has-text('Follow'))",
+            ]
+            for _ in range(12):
+                for t_sel in strong_selectors:
+                    try:
+                        for cand in rec_page.locator(t_sel).all()[:3]:
+                            if cand.is_visible(timeout=180):
+                                top_sec = cand
+                                break
+                        if top_sec:
+                            break
+                    except Exception:
+                        pass
+                if top_sec:
+                    break
+                rec_page.wait_for_timeout(450)
+
+            if not top_sec:
+                for weak_sel in [
+                    "main section:has(h1)",
+                    "main section.artdeco-card:has(button)",
+                    "main",
+                    "body",
+                ]:
+                    try:
+                        cand = rec_page.locator(weak_sel).first
+                        if cand.count() > 0 and cand.is_visible(timeout=200):
+                            top_sec = cand
+                            break
+                    except Exception:
+                        pass
+            if not top_sec:
+                top_sec = rec_page.locator("main, body").first
+            try:
+                top_sec.scroll_into_view_if_needed(timeout=1000)
+            except Exception:
+                pass
 
             # Step 1: Connect + Personalized Note
             conn_res = self._send_connection_request(rec_page, top_sec, rec_name, company_name, note)
@@ -1055,6 +1161,15 @@ class LinkedInPremiumTools:
             if dm_res == "already_messaged" or (conn_res in ("already_pending", "already_connected") and dm_res in ("blocked_paid", "connection_required")):
                 self._save_sent_url(clean_key)
                 return False
+
+            if conn_res == "unavailable" and dm_res == "unavailable":
+                try:
+                    fail_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "failures")
+                    os.makedirs(fail_dir, exist_ok=True)
+                    slug = "".join(c if c.isalnum() else "_" for c in (rec_name or "recruiter"))[:32]
+                    rec_page.screenshot(path=os.path.join(fail_dir, f"recruiter_outreach_{slug}.png"))
+                except Exception:
+                    pass
 
             # Honest failure logging (never claims 'sent')
             self.db.record_outreach(
