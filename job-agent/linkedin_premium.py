@@ -399,18 +399,30 @@ class LinkedInPremiumTools:
                 break
 
     @staticmethod
-    def _visible_dialog(page, text_hint: str = ""):
-        """Returns the visible dialog locator matching optional hint (avoids hidden index-0 dialogs)."""
-        for d_sel in ["div[role='dialog']", "dialog", ".artdeco-modal"]:
-            try:
-                for dlg in page.locator(d_sel).all():
-                    if not dlg.is_visible(timeout=150):
-                        continue
-                    txt = (dlg.inner_text(timeout=150) or "").lower()
-                    if not text_hint or text_hint in txt:
-                        return dlg
-            except Exception:
-                pass
+    def _iter_roots(page):
+        """Yields main page plus any accessible non-about:blank child frames (SDUI modals)."""
+        yield page
+        try:
+            for fr in page.frames:
+                if fr != page.main_frame and not fr.is_detached():
+                    yield fr
+        except Exception:
+            pass
+
+    @classmethod
+    def _visible_dialog(cls, page, text_hint: str = ""):
+        """Returns the visible dialog locator across page and SDUI iframes matching optional hint."""
+        for root in cls._iter_roots(page):
+            for d_sel in ["div[role='dialog']", "dialog", ".artdeco-modal"]:
+                try:
+                    for dlg in root.locator(d_sel).all():
+                        if not dlg.is_visible(timeout=150):
+                            continue
+                        txt = (dlg.inner_text(timeout=150) or "").lower()
+                        if not text_hint or text_hint in txt:
+                            return dlg
+                except Exception:
+                    pass
         return None
 
     def _send_connection_request(self, rec_page, top_sec, rec_name: str, company_name: str, note: str) -> str:
@@ -432,6 +444,7 @@ class LinkedInPremiumTools:
                 if not loc.is_visible(timeout=300):
                     return False
                 txt = (loc.inner_text() or "").strip().lower()
+                first_line = txt.split("\n")[0].strip() if txt else ""
                 aria = (loc.get_attribute("aria-label") or "").strip().lower()
                 combined = f"{txt} {aria}"
                 if any(bad in combined for bad in [
@@ -439,7 +452,12 @@ class LinkedInPremiumTools:
                     "mutual connection", "followers", "following"
                 ]):
                     return False
-                return txt == "connect" or ("invite" in aria and "connect" in aria) or (not txt and "connect" in aria)
+                return (
+                    first_line == "connect"
+                    or txt == "connect"
+                    or ("invite" in aria and "connect" in aria)
+                    or ("connect" in aria and not txt)
+                )
             except Exception:
                 return False
 
@@ -526,6 +544,7 @@ class LinkedInPremiumTools:
                     return "already_connected"
             except Exception:
                 pass
+            print(f"  🔎 [Connect Debug] {rec_name}: Connect button not visible in top card or More menu.")
             return "unavailable"
 
         try:
@@ -542,12 +561,17 @@ class LinkedInPremiumTools:
                 )
                 if dlg:
                     break
-                # Also check direct visible note controls even if dialog role differs
-                try:
-                    if rec_page.locator("button:has-text('Add a note'), textarea#custom-message, button:has-text('Send without a note')").first.is_visible(timeout=150):
-                        break
-                except Exception:
-                    pass
+                # Also check direct visible note controls across page/frames even if dialog role differs
+                found_ctrl = False
+                for root in self._iter_roots(rec_page):
+                    try:
+                        if root.locator("button:has-text('Add a note'), textarea#custom-message, button:has-text('Send without a note')").first.is_visible(timeout=120):
+                            found_ctrl = True
+                            break
+                    except Exception:
+                        pass
+                if found_ctrl:
+                    break
 
             if dlg:
                 modal_txt = (dlg.inner_text() or "").lower()
@@ -557,46 +581,51 @@ class LinkedInPremiumTools:
                     return "unavailable"
 
             def _click_visible_note_btn() -> bool:
-                for sel in [
-                    "div[role='dialog'] button:has-text('Add a note')",
-                    "dialog button:has-text('Add a note')",
-                    ".artdeco-modal button:has-text('Add a note')",
-                    "button[aria-label*='Add a note' i]",
-                    "button:has-text('Add a note')",
-                ]:
+                for root in self._iter_roots(rec_page):
+                    for sel in [
+                        "div[role='dialog'] button:has-text('Add a note')",
+                        "dialog button:has-text('Add a note')",
+                        ".artdeco-modal button:has-text('Add a note')",
+                        "button[aria-label*='Add a note' i]",
+                        "button:has-text('Add a note')",
+                    ]:
+                        try:
+                            for b in root.locator(sel).all()[:4]:
+                                if b.is_visible(timeout=200):
+                                    try:
+                                        b.click(timeout=1500)
+                                    except Exception:
+                                        b.click(force=True)
+                                    return True
+                        except Exception:
+                            pass
+                # Recursive Shadow DOM fallback across page/frames
+                for root in self._iter_roots(rec_page):
                     try:
-                        for b in rec_page.locator(sel).all()[:4]:
-                            if b.is_visible(timeout=200):
-                                try:
-                                    b.click(timeout=1500)
-                                except Exception:
-                                    b.click(force=True)
-                                return True
+                        clicked = bool(root.evaluate("""() => {
+                            const clickNote = (node) => {
+                                if (!node) return false;
+                                for (const el of node.querySelectorAll('button, a')) {
+                                    const t = (el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase();
+                                    if (t === 'add a note' || t.includes('add a note')) {
+                                        el.click();
+                                        return true;
+                                    }
+                                }
+                                for (const el of node.querySelectorAll('*')) {
+                                    if (el.shadowRoot && clickNote(el.shadowRoot)) return true;
+                                }
+                                return false;
+                            };
+                            return clickNote(document);
+                        }"""))
+                        if clicked:
+                            return True
                     except Exception:
                         pass
-                # Recursive Shadow DOM fallback
-                try:
-                    return bool(rec_page.evaluate("""() => {
-                        const clickNote = (root) => {
-                            if (!root) return false;
-                            for (const el of root.querySelectorAll('button, a')) {
-                                const t = (el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase();
-                                if (t === 'add a note' || t.includes('add a note')) {
-                                    el.click();
-                                    return true;
-                                }
-                            }
-                            for (const el of root.querySelectorAll('*')) {
-                                if (el.shadowRoot && clickNote(el.shadowRoot)) return true;
-                            }
-                            return false;
-                        };
-                        return clickNote(document);
-                    }"""))
-                except Exception:
-                    return False
+                return False
 
-            # Try up to 3 times to click 'Add a note' and reveal the textarea (queries rec_page freshly!)
+            # Try up to 4 times to click 'Add a note' and reveal the textarea across page/frames
             note_box = None
             note_selectors = [
                 "textarea#custom-message",
@@ -604,30 +633,35 @@ class LinkedInPremiumTools:
                 "div[role='dialog'] textarea",
                 "dialog textarea",
                 ".artdeco-modal textarea",
+                "textarea[placeholder*='note' i]",
             ]
-            for _ in range(3):
-                for ns in note_selectors:
-                    try:
-                        cand = rec_page.locator(ns).first
-                        if cand.is_visible(timeout=250):
-                            note_box = cand
-                            break
-                    except Exception:
-                        pass
+            for _ in range(4):
+                for root in self._iter_roots(rec_page):
+                    for ns in note_selectors:
+                        try:
+                            cand = root.locator(ns).first
+                            if cand.is_visible(timeout=200):
+                                note_box = cand
+                                break
+                        except Exception:
+                            pass
+                    if note_box:
+                        break
                 if note_box:
                     break
                 if _click_visible_note_btn():
                     rec_page.wait_for_timeout(800)
                 else:
-                    rec_page.wait_for_timeout(400)
+                    rec_page.wait_for_timeout(450)
 
             if note_box:
                 note_box.click()
                 note_box.fill("")
                 note_box.fill(note)
                 try:
-                    # Trigger native input/change events so disabled Send button activates immediately
+                    # Trigger native input/change events (and keyboard fallback if React kept value empty)
                     if len((note_box.input_value() or "").strip()) < 5:
+                        note_box.click()
                         rec_page.keyboard.insert_text(note)
                     note_box.evaluate("el => { el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true})); }")
                 except Exception:
@@ -636,49 +670,86 @@ class LinkedInPremiumTools:
 
                 send_selectors = [
                     "div[role='dialog'] button[aria-label*='Send invitation' i]",
-                    "div[role='dialog'] button:has-text('Send'):not(:has-text('without a note'))",
-                    "dialog button:has-text('Send'):not(:has-text('without a note'))",
+                    "div[role='dialog'] button[aria-label*='Send now' i]",
+                    "div[role='dialog'] button:has-text('Send'):not(:has-text('without'))",
+                    "dialog button:has-text('Send'):not(:has-text('without'))",
                     ".artdeco-modal button[aria-label*='Send invitation' i]",
-                    ".artdeco-modal button:has-text('Send'):not(:has-text('without a note'))",
+                    ".artdeco-modal button:has-text('Send'):not(:has-text('without'))",
                     "button[aria-label*='Send invitation' i]",
+                    "button[aria-label*='Send now' i]",
+                    "button[aria-label='Send' i]",
+                    "button:has-text('Send'):not(:has-text('without')):not(:has-text('message'))",
                 ]
-                for ss in send_selectors:
-                    try:
-                        for sb in rec_page.locator(ss).all()[:4]:
-                            if sb.is_visible(timeout=300) and sb.is_enabled():
-                                try:
-                                    sb.click(timeout=1500)
-                                except Exception:
-                                    sb.click(force=True)
-                                rec_page.wait_for_timeout(1500)
-                                if not self._visible_dialog(rec_page, "invitation") and not self._visible_dialog(rec_page, "add a note"):
-                                    return "connected_with_note"
-                                rec_page.wait_for_timeout(800)
-                                if not self._visible_dialog(rec_page, "invitation") and not self._visible_dialog(rec_page, "add a note"):
-                                    return "connected_with_note"
-                    except Exception:
-                        pass
+                for attempt_idx in range(2):
+                    for root in self._iter_roots(rec_page):
+                        for ss in send_selectors:
+                            try:
+                                for sb in root.locator(ss).all()[:4]:
+                                    if not sb.is_visible(timeout=250):
+                                        continue
+                                    sb_txt = (sb.inner_text() or "").strip().lower()
+                                    sb_aria = (sb.get_attribute("aria-label") or "").strip().lower()
+                                    if "without" in sb_txt or "without" in sb_aria:
+                                        continue
+                                    if ss.startswith("button:has-text") and sb_txt not in ("send", "send invitation", "send now"):
+                                        continue
+                                    if sb.is_enabled():
+                                        try:
+                                            sb.click(timeout=1500)
+                                        except Exception:
+                                            sb.click(force=True)
+                                        rec_page.wait_for_timeout(1500)
+                                        if not self._visible_dialog(rec_page, "invitation") and not self._visible_dialog(rec_page, "add a note"):
+                                            return "connected_with_note"
+                                        rec_page.wait_for_timeout(800)
+                                        if not self._visible_dialog(rec_page, "invitation") and not self._visible_dialog(rec_page, "add a note"):
+                                            return "connected_with_note"
+                            except Exception:
+                                pass
+                    # If first pass failed (e.g. React still disabled Send), re-type note with keyboard on retry
+                    if attempt_idx == 0:
+                        try:
+                            note_box.click()
+                            note_box.press("ControlOrMeta+a")
+                            note_box.press("Backspace")
+                            rec_page.keyboard.insert_text(note)
+                            rec_page.wait_for_timeout(500)
+                        except Exception:
+                            pass
+                print(f"  🔎 [Connect Debug] {rec_name}: Filled note textarea but Send button unavailable or modal stayed open.")
+            else:
+                print(f"  🔎 [Connect Debug] {rec_name}: Clicked Connect, but Add a note textarea did not open.")
 
             # Only send without a note if 'Add a note' was genuinely not offered on this profile
             has_add_note = False
-            try:
-                has_add_note = rec_page.locator("button:has-text('Add a note')").first.is_visible(timeout=200)
-            except Exception:
-                pass
-            if not has_add_note:
-                for p_sel in [
-                    "div[role='dialog'] button:has-text('Send without a note')",
-                    "button:has-text('Send without a note')",
-                ]:
-                    try:
-                        send_plain = rec_page.locator(p_sel).first
-                        if send_plain.is_visible(timeout=400) and send_plain.is_enabled():
-                            send_plain.click(timeout=1500)
-                            rec_page.wait_for_timeout(1200)
-                            if not self._visible_dialog(rec_page, "invitation"):
-                                return "connected"
-                    except Exception:
-                        pass
+            for root in self._iter_roots(rec_page):
+                try:
+                    if root.locator("button:has-text('Add a note')").first.is_visible(timeout=200):
+                        has_add_note = True
+                        break
+                except Exception:
+                    pass
+            if not note_box and not has_add_note:
+                for root in self._iter_roots(rec_page):
+                    sent_plain = False
+                    for p_sel in [
+                        "div[role='dialog'] button:has-text('Send without a note')",
+                        "dialog button:has-text('Send without a note')",
+                        "button:has-text('Send without a note')",
+                    ]:
+                        try:
+                            send_plain = root.locator(p_sel).first
+                            if send_plain.is_visible(timeout=400) and send_plain.is_enabled():
+                                send_plain.click(timeout=1500)
+                                rec_page.wait_for_timeout(1200)
+                                if not self._visible_dialog(rec_page, "invitation"):
+                                    return "connected"
+                                sent_plain = True
+                                break
+                        except Exception:
+                            pass
+                    if sent_plain:
+                        break
 
             # Direct Pending state confirmation on top card even if LinkedIn sent immediately without dialog
             try:
@@ -686,6 +757,7 @@ class LinkedInPremiumTools:
                     return "connected"
             except Exception:
                 pass
+            print(f"  🔎 [Connect Debug] {rec_name}: Invitation flow did not confirm Pending or modal closure.")
             return "unavailable"
         finally:
             self._dismiss_profile_dialogs(rec_page)
@@ -1162,9 +1234,9 @@ class LinkedInPremiumTools:
                 self._save_sent_url(clean_key)
                 return False
 
-            if conn_res == "unavailable" and dm_res == "unavailable":
+            if conn_res == "unavailable":
                 try:
-                    fail_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "failures")
+                    fail_dir = os.path.join(self.data_dir, "failures")
                     os.makedirs(fail_dir, exist_ok=True)
                     slug = "".join(c if c.isalnum() else "_" for c in (rec_name or "recruiter"))[:32]
                     rec_page.screenshot(path=os.path.join(fail_dir, f"recruiter_outreach_{slug}.png"))
