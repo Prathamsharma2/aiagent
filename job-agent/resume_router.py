@@ -12,6 +12,7 @@ class ResumeRouter:
         self.resume_dir = resume_dir
         self.webd_resume = os.path.join(resume_dir, "WebDresume.pdf")
         ds_candidates = [
+            os.path.join(resume_dir, "Pratham_Sharma_Resume_Improved.pdf"),
             os.path.join(resume_dir, "Pratham_Sharma_Resume_Gaps_Reduced.pdf"),
             os.path.join(resume_dir, "Pratham_Sharma_Resume_Final_Dated.pdf"),
             os.path.join(resume_dir, "Datascienceresume.pdf"),
