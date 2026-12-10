@@ -10,7 +10,11 @@ class ResumeRouter:
             script_dir = os.path.dirname(os.path.abspath(__file__))
             resume_dir = os.path.join(script_dir, "resume")
         self.resume_dir = resume_dir
-        self.webd_resume = os.path.join(resume_dir, "WebDresume.pdf")
+        webd_candidates = [
+            os.path.join(resume_dir, "WebDresume_Improved.pdf"),
+            os.path.join(resume_dir, "WebDresume.pdf"),
+        ]
+        self.webd_resume = next((p for p in webd_candidates if os.path.exists(p)), webd_candidates[-1])
         ds_candidates = [
             os.path.join(resume_dir, "Pratham_Sharma_Resume_Improved.pdf"),
             os.path.join(resume_dir, "Pratham_Sharma_Resume_Gaps_Reduced.pdf"),
