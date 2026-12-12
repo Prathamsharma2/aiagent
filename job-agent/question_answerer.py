@@ -319,7 +319,7 @@ class QuestionAnswerer:
             "based in", "based out", "currently based", "presently based", "where are you based",
             "living in", "hometown", "home town", "current residence", "your location"
         ]) and not any(w in q for w in ["comfortable", "willing", "relocate", "commute"]):
-            return user_data.get("address", "Kurukshetra, Haryana, India")
+            return user_data.get("address", "Thanesar, Kurukshetra, Haryana, India")
 
         # 9. Numeric / Skill / Experience duration fields (word-boundary matched!)
         if any(w in q for w in ["hours per week", "weekly hours", "hours a week"]):
@@ -437,12 +437,16 @@ class QuestionAnswerer:
             return "Indian"
         if "state" in q or "province" in q:
             return user_data.get("state", "Haryana")
-        if "city" in q or "town" in q:
+        if any(w in q for w in ["address line 2", "address 2", "tehsil", "taluka", "suburb", "sub-locality", "locality", "landmark", "sector"]):
+            return user_data.get("locality", "Thanesar")
+        if any(w in q for w in ["street", "address line 1", "address 1", "residential address", "permanent address", "mailing address", "current address", "house no", "house number", "flat"]):
+            return user_data.get("street", "Thanesar, Kurukshetra, Haryana")
+        if any(w in q for w in ["city", "town", "district", "county", "municipality"]):
             return user_data.get("city", "Kurukshetra")
         if any(w in q for w in ["zip", "postal", "pin"]):
             return user_data.get("postal_code", "136118")
         if any(w in q for w in ["location", "address"]) or ("located" in q and "where" in q):
-            return user_data.get("address", "Kurukshetra, Haryana, India")
+            return user_data.get("address", "Thanesar, Kurukshetra, Haryana, India")
 
         # 12. Education
         if any(w in q for w in ["school", "university", "college", "institution", "academy"]):
@@ -490,7 +494,12 @@ class QuestionAnswerer:
                 q_clean, job_title, company_name, job_desc, max_chars=max_chars, is_num=is_num
             )
             if ai_ans:
-                if norm_key and not is_textarea:
+                non_cacheable = any(k in norm_key for k in [
+                    "street", "address", "city", "state", "postal", "zip", "pincode", "pin code",
+                    "locality", "location", "name", "email", "phone", "(+91)", "occupation",
+                    "supporting work", "last working day", "employee id"
+                ])
+                if norm_key and not is_textarea and not non_cacheable:
                     db.cache_answer(norm_key, ai_ans, source="ollama", confidence=0.75)
                 db.log_unknown_question(
                     q_clean, job_title=job_title, company=company_name,
@@ -692,9 +701,9 @@ class QuestionAnswerer:
                     if kw in o:
                         return i
 
-        # 1c. City / State / Province / Region dropdown -> Kurukshetra / Haryana / Chandigarh / India / APAC
-        if any(w in q for w in ["city", "town"]) or any(o in ("kurukshetra", "chandigarh", "ambala", "karnal", "panchkula", "gurugram", "gurgaon") for o in opts_lower):
-            for kw in ["kurukshetra", "chandigarh", "panchkula", "ambala", "karnal", "gurugram", "gurgaon", "new delhi", "delhi", "noida", "haryana"]:
+        # 1c. City / State / Province / Region dropdown -> Thanesar / Kurukshetra / Haryana / Chandigarh / India / APAC
+        if any(w in q for w in ["city", "town", "district", "locality"]) or any(o in ("thanesar", "kurukshetra", "chandigarh", "ambala", "karnal", "panchkula", "gurugram", "gurgaon") for o in opts_lower):
+            for kw in ["kurukshetra", "thanesar", "chandigarh", "panchkula", "ambala", "karnal", "gurugram", "gurgaon", "new delhi", "delhi", "noida", "haryana"]:
                 for i, o in enumerate(opts_lower):
                     if kw in o:
                         return i

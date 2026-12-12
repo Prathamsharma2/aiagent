@@ -446,7 +446,8 @@ class ExternalATSApplier:
                 should_fill = (not cur_val) or (input_type == "tel" and len(cur_val) <= 4)
                 if cur_val and any(k in ctx_low for k in [
                     "email", "phone", "mobile", "first name", "last name", "full name",
-                    "linkedin", "github", "company", "employer", "graduation", "salary", "ctc", "notice"
+                    "linkedin", "github", "company", "employer", "graduation", "salary", "ctc", "notice",
+                    "city", "state", "address", "street", "postal", "zip", "pin", "country", "location", "locality", "district"
                 ]):
                     if cur_val != str(ans):
                         should_fill = True
@@ -454,11 +455,24 @@ class ExternalATSApplier:
                 if should_fill:
                     if aria_auto in ("list", "both"):
                         inp.click()
-                        inp.fill(str(ans)[:30])
-                        time.sleep(0.6)
-                        opt = page.query_selector("[role='option']:visible")
-                        if opt:
-                            opt.click()
+                        query_txt = "Kurukshetra" if any(k in ctx_low for k in ("city", "location", "address", "locality")) else str(ans)[:30]
+                        inp.fill("")
+                        inp.fill(query_txt)
+                        time.sleep(0.8)
+                        matched_opt = None
+                        for opt_cand in page.query_selector_all("[role='option']"):
+                            try:
+                                if opt_cand.is_visible():
+                                    ot = (opt_cand.inner_text() or "").lower()
+                                    if "kurukshetra" in ot or "thanesar" in ot or "haryana" in ot:
+                                        matched_opt = opt_cand
+                                        break
+                                    if not matched_opt:
+                                        matched_opt = opt_cand
+                            except Exception:
+                                pass
+                        if matched_opt:
+                            matched_opt.click()
                         continue
                     inp.fill(str(ans))
                     # Fix react-phone-number-input auto-detecting leading '7' of 7988105180 as +7 Russia

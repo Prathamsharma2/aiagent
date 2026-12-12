@@ -1895,8 +1895,29 @@ class JobApplier:
                         is_date=is_date,
                         max_chars=max_chars,
                     )
+                    aria_auto = (inp.get_attribute("aria-autocomplete") or "").lower()
+                    inp_role = (inp.get_attribute("role") or "").lower()
                     inp.fill("")
-                    inp.fill(ans)
+                    if aria_auto in ("list", "both") or inp_role == "combobox":
+                        type_txt = "Kurukshetra" if any(k in q_lower for k in ("city", "location", "address")) else ans[:40]
+                        inp.fill(type_txt)
+                        time.sleep(0.7)
+                        try:
+                            picked_opt = None
+                            for opt_el in page.locator("[role='option']").all()[:8]:
+                                if opt_el.is_visible(timeout=200):
+                                    ot = (opt_el.inner_text() or "").lower()
+                                    if "kurukshetra" in ot or "thanesar" in ot or "haryana" in ot:
+                                        picked_opt = opt_el
+                                        break
+                                    if not picked_opt:
+                                        picked_opt = opt_el
+                            if picked_opt:
+                                picked_opt.click(timeout=1000)
+                        except Exception:
+                            pass
+                    else:
+                        inp.fill(ans)
                     short_q = q_text.split("|")[0].strip()[:45]
                     short_a = ans.replace("\n", " ")[:60]
                     print(f"  💬 Answered '{short_q}': '{short_a}'")
