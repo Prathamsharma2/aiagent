@@ -105,17 +105,25 @@ def run_agent():
 
     print(f"\n🚀 Selected Platform Mode: {platform.upper()} | Track: {track.upper()}")
 
-    # 2. Locate Resume
+    # 2. Locate Resume (MYRESUME.pdf is universal master resume when present)
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    webd_resume = os.path.join(script_dir, "resume/WebDresume.pdf")
+    primary_resume = os.path.join(script_dir, "resume/MYRESUME.pdf")
+    webd_candidates = [
+        os.path.join(script_dir, "resume/WebDresume_Improved.pdf"),
+        os.path.join(script_dir, "resume/WebDresume.pdf"),
+    ]
+    webd_resume = next((p for p in webd_candidates if os.path.exists(p)), webd_candidates[-1])
     ds_candidates = [
+        os.path.join(script_dir, "resume/Pratham_Sharma_Resume_Improved.pdf"),
         os.path.join(script_dir, "resume/Pratham_Sharma_Resume_Gaps_Reduced.pdf"),
         os.path.join(script_dir, "resume/Pratham_Sharma_Resume_Final_Dated.pdf"),
         os.path.join(script_dir, "resume/Datascienceresume.pdf"),
     ]
     ds_resume = next((p for p in ds_candidates if os.path.exists(p)), ds_candidates[-1])
 
-    if track == "webd" and os.path.exists(webd_resume):
+    if os.path.exists(primary_resume):
+        default_resume = primary_resume
+    elif track == "webd" and os.path.exists(webd_resume):
         default_resume = webd_resume
     else:
         default_resume = ds_resume if os.path.exists(ds_resume) else webd_resume
@@ -164,7 +172,8 @@ def run_agent():
             li_page = ctx.pages[0] if ctx.pages else ctx.new_page()
             naukri_page = ctx.new_page()
 
-            applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=(track != "all"), allow_external=True)
+            lock_single_resume = (track != "all") or (os.path.basename(default_resume).lower() == "myresume.pdf")
+            applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=lock_single_resume, allow_external=True)
             applier.attach_shared_session(ctx, li_page)
 
             naukri = NaukriApplier(headless=False)
@@ -279,7 +288,8 @@ def run_agent():
         print("\n" + "=" * 50)
         print("💼 STARTING LINKEDIN HUNT (Easy Apply first -> Auto External ATS)")
         print("=" * 50)
-        applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=(track != "all"), allow_external=True)
+        lock_single_resume = (track != "all") or (os.path.basename(default_resume).lower() == "myresume.pdf")
+        applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=lock_single_resume, allow_external=True)
         linkedin_easy = searcher.search_jobs_for_roles(all_target_roles[:10], location="India", count_per_role=50, platform="linkedin", easy_apply_only=True)
         linkedin_ext_p1 = searcher.search_jobs_for_roles(all_target_roles[:10], location="India", count_per_role=25, platform="linkedin", easy_apply_only=False)
         linkedin_ext_p2 = searcher.search_jobs_for_roles(all_target_roles[:10], location="India", count_per_role=50, platform="linkedin", easy_apply_only=False)

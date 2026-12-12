@@ -445,7 +445,8 @@ def recommend_resume(
     combined = f"{job_title} {job_desc}".lower()
 
     if lock_resume and default_resume:
-        track = "WebD / SWE (Locked)"
+        base_low = os.path.basename(default_resume).lower()
+        track = "Master Resume (MYRESUME.pdf)" if base_low == "myresume.pdf" else "WebD / SWE (Locked)"
         path = default_resume
     elif resume_router is not None:
         path, r_type = resume_router.get_resume_for_job(job_title, job_desc)

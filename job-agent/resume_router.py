@@ -10,25 +10,28 @@ class ResumeRouter:
             script_dir = os.path.dirname(os.path.abspath(__file__))
             resume_dir = os.path.join(script_dir, "resume")
         self.resume_dir = resume_dir
+        primary_candidate = os.path.join(resume_dir, "MYRESUME.pdf")
+        self.primary_resume = primary_candidate if os.path.exists(primary_candidate) else None
         webd_candidates = [
             os.path.join(resume_dir, "WebDresume_Improved.pdf"),
             os.path.join(resume_dir, "WebDresume.pdf"),
         ]
-        self.webd_resume = next((p for p in webd_candidates if os.path.exists(p)), webd_candidates[-1])
+        self.webd_resume = self.primary_resume or next((p for p in webd_candidates if os.path.exists(p)), webd_candidates[-1])
         ds_candidates = [
             os.path.join(resume_dir, "Pratham_Sharma_Resume_Improved.pdf"),
             os.path.join(resume_dir, "Pratham_Sharma_Resume_Gaps_Reduced.pdf"),
             os.path.join(resume_dir, "Pratham_Sharma_Resume_Final_Dated.pdf"),
             os.path.join(resume_dir, "Datascienceresume.pdf"),
         ]
-        self.ds_resume = next((p for p in ds_candidates if os.path.exists(p)), ds_candidates[-1])
+        self.ds_resume = self.primary_resume or next((p for p in ds_candidates if os.path.exists(p)), ds_candidates[-1])
 
     def get_resume_for_job(self, job_title, job_desc=""):
         """
         Returns (resume_path, resume_label) based on job title and description.
-        - Software / Web Dev / Frontend / Backend / Full Stack -> WebDresume.pdf
-        - Data Science / ML / AI / GenAI / Data Analyst -> Datascienceresume.pdf
+        Uses MYRESUME.pdf universally when present; otherwise routes between WebD and DS resumes.
         """
+        if self.primary_resume and os.path.exists(self.primary_resume):
+            return self.primary_resume, "Master Resume (MYRESUME.pdf)"
         combined = f"{job_title} {job_desc or ''}".lower()
 
         # Keywords strongly indicating Web Development & Software Engineering

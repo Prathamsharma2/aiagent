@@ -1987,6 +1987,8 @@ class JobApplier:
             target_stem = os.path.splitext(target_name)[0]
             if target_name in info_low or target_stem in info_low:
                 return True
+            if "myresume" in target_stem or "improved" in target_stem:
+                return False
             if is_webd:
                 return "web" in info_low
             # DS mode: must NOT match WebDresume or older dated resume when a newer stem is locked!
