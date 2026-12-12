@@ -445,6 +445,8 @@ class LinkedInPremiumTools:
                     return False
                 txt = (loc.inner_text() or "").strip().lower()
                 first_line = txt.split("\n")[0].strip() if txt else ""
+                clean_first = re.sub(r'^[+\s]+', '', first_line)
+                clean_txt = re.sub(r'^[+\s]+', '', txt)
                 aria = (loc.get_attribute("aria-label") or "").strip().lower()
                 combined = f"{txt} {aria}"
                 if any(bad in combined for bad in [
@@ -453,8 +455,8 @@ class LinkedInPremiumTools:
                 ]):
                     return False
                 return (
-                    first_line == "connect"
-                    or txt == "connect"
+                    clean_first == "connect"
+                    or clean_txt == "connect"
                     or ("invite" in aria and "connect" in aria)
                     or ("connect" in aria and not txt)
                 )

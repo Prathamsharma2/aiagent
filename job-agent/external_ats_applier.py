@@ -258,6 +258,7 @@ class ExternalATSApplier:
             "a:has-text('I’m interested')",
             "button:has-text('I\\'m interested')",
             "a:has-text('I\\'m interested')",
+            "a:has-text('Apply'):not(:has-text('Applied'))",
             "button:has-text('Apply'):not(:has-text('Applied'))",
         ]
         for sel in apply_selectors:
@@ -647,6 +648,9 @@ class ExternalATSApplier:
                 "form button:has-text('Apply')",
                 "button:has-text('Apply Now')",
                 "button[type='submit']",
+                "button:has-text('Finish')",
+                "button:has-text('Submit & Continue')",
+                "div[role='button']:has-text('Submit')",
                 "[role='button']:has-text('Submit')",
             ]
 
