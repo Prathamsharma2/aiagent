@@ -314,11 +314,12 @@ class QuestionAnswerer:
 
         # 8. Location / Residence check BEFORE numeric skill duration check
         if any(w in q for w in [
-            "reside", "where do you live", "where are you located", "where do you stay",
+            "reside", "where do you live", "where are you located", "where are you currently located",
+            "where are you currently based", "where do you stay", "current location", "currently located",
             "based in", "based out", "currently based", "presently based", "where are you based",
-            "living in", "hometown", "home town", "current residence"
-        ]):
-            return user_data.get("address", "Haryana, India")
+            "living in", "hometown", "home town", "current residence", "your location"
+        ]) and not any(w in q for w in ["comfortable", "willing", "relocate", "commute"]):
+            return user_data.get("address", "Kurukshetra, Haryana, India")
 
         # 9. Numeric / Skill / Experience duration fields (word-boundary matched!)
         if any(w in q for w in ["hours per week", "weekly hours", "hours a week"]):
@@ -401,7 +402,10 @@ class QuestionAnswerer:
         if any(w in q for w in ["referred by", "referral", "referrer"]):
             return "None"
         if any(w in q for w in ["preferred location", "preferred city", "preferred work location"]):
-            return "Gurugram, Bengaluru, Hyderabad, Remote"
+            prefs = user_data.get("preferred_locations") or load_profile().get("preferred_locations") or [
+                "Kurukshetra", "Chandigarh", "Gurugram", "Delhi NCR", "Noida", "Remote"
+            ]
+            return ", ".join(prefs) if isinstance(prefs, (list, tuple)) else str(prefs)
 
         # 11. Work Authorization (Country-aware for Indian candidate), Location, Address & Demographics
         foreign_countries = ["united states", "u.s.", "usa", "in the us", "in us", "in the u.s", "united kingdom", "uk", "canada", "europe", "european union", "eu", "australia", "germany", "singapore"]
@@ -437,8 +441,8 @@ class QuestionAnswerer:
             return user_data.get("city", "Kurukshetra")
         if any(w in q for w in ["zip", "postal", "pin"]):
             return user_data.get("postal_code", "136118")
-        if any(w in q for w in ["location", "address"]):
-            return user_data.get("address", "Haryana, India")
+        if any(w in q for w in ["location", "address"]) or ("located" in q and "where" in q):
+            return user_data.get("address", "Kurukshetra, Haryana, India")
 
         # 12. Education
         if any(w in q for w in ["school", "university", "college", "institution", "academy"]):
@@ -688,9 +692,15 @@ class QuestionAnswerer:
                     if kw in o:
                         return i
 
-        # 1c. State / Province / Region dropdown -> Haryana / India / Asia / APAC
+        # 1c. City / State / Province / Region dropdown -> Kurukshetra / Haryana / Chandigarh / India / APAC
+        if any(w in q for w in ["city", "town"]) or any(o in ("kurukshetra", "chandigarh", "ambala", "karnal", "panchkula", "gurugram", "gurgaon") for o in opts_lower):
+            for kw in ["kurukshetra", "chandigarh", "panchkula", "ambala", "karnal", "gurugram", "gurgaon", "new delhi", "delhi", "noida", "haryana"]:
+                for i, o in enumerate(opts_lower):
+                    if kw in o:
+                        return i
+
         if any(w in q for w in ["state", "province", "region", "territory", "continent"]) or (any(o == "alabama" or o == "haryana" or o == "asia" for o in opts_lower)):
-            for kw in ["haryana", "india", "south asia", "asia-pacific", "asia pacific", "apac", "asia", "outside us", "non-us", "outside the united states", "international", "other", "not applicable"]:
+            for kw in ["haryana", "chandigarh", "kurukshetra", "india", "south asia", "asia-pacific", "asia pacific", "apac", "asia", "outside us", "non-us", "outside the united states", "international", "other", "not applicable"]:
                 for i, o in enumerate(opts_lower):
                     if kw in o:
                         return i

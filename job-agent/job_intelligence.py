@@ -325,9 +325,17 @@ def _score_education_and_location(reqs: dict[str, Any], job_desc: str, profile: 
 
     combined = f"{reqs.get('job_title', '')} {job_desc}".lower()
     mode = reqs.get("work_mode", "onsite")
-    preferred_cities = ("india", "bengaluru", "bangalore", "gurgaon", "gurugram", "noida", "delhi", "ncr", "hyderabad", "pune", "chandigarh", "mohali", "remote")
-    if mode in ("remote", "hybrid") or any(c in combined for c in preferred_cities):
+    local_haryana_ncr = (
+        "kurukshetra", "haryana", "chandigarh", "mohali", "panchkula", "ambala",
+        "karnal", "panipat", "faridabad", "gurugram", "gurgaon", "delhi", "noida", "ncr", "remote",
+    )
+    pan_india_hubs = ("bengaluru", "bangalore", "hyderabad", "pune", "mumbai", "chennai")
+    if mode in ("remote", "hybrid") or any(c in combined for c in local_haryana_ncr):
         loc_score = 10
+    elif "india" in combined:
+        loc_score = 9
+    elif any(c in combined for c in pan_india_hubs):
+        loc_score = 8
     elif not combined.strip():
         loc_score = 8
     else:

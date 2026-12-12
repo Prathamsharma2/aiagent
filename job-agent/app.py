@@ -107,6 +107,7 @@ def run_agent():
             platform = "all"
 
     print(f"\n🚀 Selected Platform Mode: {platform.upper()} | Track: {track.upper()}")
+    print("📍 Home Base: Kurukshetra, Haryana (136118) | Search Order: Haryana → Chandigarh → Gurugram → India")
 
     # 2. Locate Resume (MYRESUME.pdf is universal master resume when present)
     script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -191,89 +192,96 @@ def run_agent():
                     ("r604800", "1,2", 50),
                     ("r2592000", "1,2,3", 75),
                 ]
-                for tf, ef, cnt in easy_passes:
-                    if applier.easy_apply_limit_reached or applier.security_triggered:
+                for li_loc, nk_loc in zip(searcher.PRIORITY_LINKEDIN_LOCATIONS, searcher.PRIORITY_NAUKRI_LOCATIONS):
+                    if applier.easy_apply_limit_reached or applier.security_triggered or (applier.page and applier.page.is_closed()):
                         break
-                    for role in target_roles:
+                    for tf, ef, cnt in easy_passes:
                         if applier.easy_apply_limit_reached or applier.security_triggered:
                             break
-                        if applier.page and applier.page.is_closed():
-                            break
-                        # Turn A: LinkedIn Easy Apply ONLY
-                        try:
-                            li_jobs = searcher._build_linkedin_jobs(role, location="India", count=cnt, time_filter=tf, exp_filter=ef, easy_apply_only=True)
-                            for lj in li_jobs:
-                                if applier.easy_apply_limit_reached or applier.security_triggered:
-                                    break
-                                print(f"\n💼 [Tab 1 - LinkedIn (easy_only)] Hunting '{role}'...")
-                                user_data["cover_letter"] = cl_gen.generate(role, "Company", lj["desc"])
-                                added = applier.apply_all_on_search_page(
-                                    search_url=lj["url"],
-                                    resume_path=default_resume,
-                                    user_data=user_data,
-                                    max_apply_per_page=15,
-                                    mode="easy_only",
-                                )
-                                li_applied += added
-                                total_applied += added
-                                print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
-                        except Exception as e:
-                            print(f"❌ Error in LinkedIn Easy Apply turn for {role}: {e}")
+                        eff_cnt = cnt if li_loc == "India" else 25
+                        for role in target_roles:
+                            if applier.easy_apply_limit_reached or applier.security_triggered:
+                                break
+                            if applier.page and applier.page.is_closed():
+                                break
+                            # Turn A: LinkedIn Easy Apply ONLY
+                            try:
+                                li_jobs = searcher._build_linkedin_jobs(role, location=li_loc, count=eff_cnt, time_filter=tf, exp_filter=ef, easy_apply_only=True)
+                                for lj in li_jobs:
+                                    if applier.easy_apply_limit_reached or applier.security_triggered:
+                                        break
+                                    print(f"\n💼 [Tab 1 - LinkedIn (easy_only | {li_loc})] Hunting '{role}'...")
+                                    user_data["cover_letter"] = cl_gen.generate(role, "Company", lj["desc"])
+                                    added = applier.apply_all_on_search_page(
+                                        search_url=lj["url"],
+                                        resume_path=default_resume,
+                                        user_data=user_data,
+                                        max_apply_per_page=15,
+                                        mode="easy_only",
+                                    )
+                                    li_applied += added
+                                    total_applied += added
+                                    print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
+                            except Exception as e:
+                                print(f"❌ Error in LinkedIn Easy Apply turn for {role}: {e}")
 
-                        # Turn B: Naukri Tab (up to 3 jobs for this role)
-                        try:
-                            nk_jobs = searcher._build_naukri_jobs(role, location="India", experience=0)
-                            if nk_jobs:
-                                print(f"\n🇮🇳 [Tab 2 - Naukri] Hunting '{role}'...")
-                                added = naukri.apply_all_on_search_page(
-                                    search_url=nk_jobs[0]["url"],
-                                    user_data=user_data,
-                                    max_apply_per_page=3
-                                )
-                                naukri_applied += added
-                                total_applied += added
-                                print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
-                        except Exception as e:
-                            print(f"❌ Error in Naukri turn for {role}: {e}")
+                            # Turn B: Naukri Tab (up to 3 jobs for this role)
+                            try:
+                                nk_jobs = searcher._build_naukri_jobs(role, location=nk_loc, experience=0)
+                                if nk_jobs:
+                                    print(f"\n🇮🇳 [Tab 2 - Naukri ({nk_loc})] Hunting '{role}'...")
+                                    added = naukri.apply_all_on_search_page(
+                                        search_url=nk_jobs[0]["url"],
+                                        user_data=user_data,
+                                        max_apply_per_page=3
+                                    )
+                                    naukri_applied += added
+                                    total_applied += added
+                                    print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
+                            except Exception as e:
+                                print(f"❌ Error in Naukri turn for {role}: {e}")
 
             # Phase 2 in Combined Mode: ONLY runs AFTER LinkedIn Easy Apply limit is actually reached (or --external)!
             if (applier.easy_apply_limit_reached or start_external_only) and not applier.security_triggered:
                 print("\n🌐 [PHASE 2] Easy Apply limit reached — now applying to Normal (Non-Easy Apply) LinkedIn jobs...")
-                for role in target_roles:
+                for li_loc, nk_loc in zip(searcher.PRIORITY_LINKEDIN_LOCATIONS, searcher.PRIORITY_NAUKRI_LOCATIONS):
                     if applier.security_triggered or (applier.page and applier.page.is_closed()):
                         break
-                    try:
-                        ext_jobs = searcher._build_linkedin_jobs(role, location="India", count=25, easy_apply_only=False)
-                        for ej in ext_jobs[:1]:
-                            print(f"\n🌐 [Tab 1 - LinkedIn (external_only)] Hunting '{role}'...")
-                            user_data["cover_letter"] = cl_gen.generate(role, "Company", ej["desc"])
-                            added_ext = applier.apply_all_on_search_page(
-                                search_url=ej["url"],
-                                resume_path=default_resume,
-                                user_data=user_data,
-                                max_apply_per_page=8,
-                                mode="external_only",
-                            )
-                            li_applied += added_ext
-                            total_applied += added_ext
-                            print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
-                        # Also hunt Naukri alongside Phase 2 Normal LinkedIn jobs
+                    for role in target_roles:
+                        if applier.security_triggered or (applier.page and applier.page.is_closed()):
+                            break
                         try:
-                            nk_jobs = searcher._build_naukri_jobs(role, location="India", experience=0)
-                            if nk_jobs:
-                                print(f"\n🇮🇳 [Tab 2 - Naukri] Hunting '{role}'...")
-                                added_nk = naukri.apply_all_on_search_page(
-                                    search_url=nk_jobs[0]["url"],
+                            ext_jobs = searcher._build_linkedin_jobs(role, location=li_loc, count=25, easy_apply_only=False)
+                            for ej in ext_jobs[:1]:
+                                print(f"\n🌐 [Tab 1 - LinkedIn (external_only | {li_loc})] Hunting '{role}'...")
+                                user_data["cover_letter"] = cl_gen.generate(role, "Company", ej["desc"])
+                                added_ext = applier.apply_all_on_search_page(
+                                    search_url=ej["url"],
+                                    resume_path=default_resume,
                                     user_data=user_data,
-                                    max_apply_per_page=3,
+                                    max_apply_per_page=8,
+                                    mode="external_only",
                                 )
-                                naukri_applied += added_nk
-                                total_applied += added_nk
+                                li_applied += added_ext
+                                total_applied += added_ext
                                 print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
-                        except Exception as ne:
-                            print(f"❌ Error in Naukri turn for {role}: {ne}")
-                    except Exception as e:
-                        print(f"❌ Error in LinkedIn External turn for {role}: {e}")
+                            # Also hunt Naukri alongside Phase 2 Normal LinkedIn jobs
+                            try:
+                                nk_jobs = searcher._build_naukri_jobs(role, location=nk_loc, experience=0)
+                                if nk_jobs:
+                                    print(f"\n🇮🇳 [Tab 2 - Naukri ({nk_loc})] Hunting '{role}'...")
+                                    added_nk = naukri.apply_all_on_search_page(
+                                        search_url=nk_jobs[0]["url"],
+                                        user_data=user_data,
+                                        max_apply_per_page=3,
+                                    )
+                                    naukri_applied += added_nk
+                                    total_applied += added_nk
+                                    print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
+                            except Exception as ne:
+                                print(f"❌ Error in Naukri turn for {role}: {ne}")
+                        except Exception as e:
+                            print(f"❌ Error in LinkedIn External turn for {role}: {e}")
         finally:
             try:
                 ctx.close()
@@ -293,9 +301,9 @@ def run_agent():
         print("=" * 50)
         lock_single_resume = (track != "all") or (os.path.basename(default_resume).lower() == "myresume.pdf")
         applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=lock_single_resume, allow_external=True)
-        linkedin_easy = searcher.search_jobs_for_roles(all_target_roles[:10], location="India", count_per_role=50, platform="linkedin", easy_apply_only=True)
-        linkedin_ext_p1 = searcher.search_jobs_for_roles(all_target_roles[:10], location="India", count_per_role=25, platform="linkedin", easy_apply_only=False)
-        linkedin_ext_p2 = searcher.search_jobs_for_roles(all_target_roles[:10], location="India", count_per_role=50, platform="linkedin", easy_apply_only=False)
+        linkedin_easy = searcher.search_jobs_for_roles(all_target_roles[:10], location=searcher.PRIORITY_LINKEDIN_LOCATIONS, count_per_role=50, platform="linkedin", easy_apply_only=True)
+        linkedin_ext_p1 = searcher.search_jobs_for_roles(all_target_roles[:10], location=searcher.PRIORITY_LINKEDIN_LOCATIONS, count_per_role=25, platform="linkedin", easy_apply_only=False)
+        linkedin_ext_p2 = searcher.search_jobs_for_roles(all_target_roles[:10], location=["India"], count_per_role=50, platform="linkedin", easy_apply_only=False)
         linkedin_ext = linkedin_ext_p1 + [j for j in linkedin_ext_p2 if j not in linkedin_ext_p1]
         easy_applied = 0
         ext_applied = 0
@@ -396,7 +404,7 @@ def run_agent():
         print("🇮🇳 STARTING NAUKRI INDIA HUNT (0-1 Yr Exp)")
         print("=" * 50)
         naukri = NaukriApplier(headless=False)
-        naukri_queries = searcher.search_jobs_for_roles(all_target_roles[:5], location="India", platform="naukri")
+        naukri_queries = searcher.search_jobs_for_roles(all_target_roles[:5], location=searcher.PRIORITY_NAUKRI_LOCATIONS, platform="naukri")
         try:
             for n_job in naukri_queries:
                 try:

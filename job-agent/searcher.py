@@ -33,6 +33,20 @@ class JobSearcher:
             "Data Science Engineer",
         ]
 
+        # Home-region first (Kurukshetra, Haryana -> Chandigarh Tricity -> Gurugram/NCR -> Pan-India)
+        self.PRIORITY_LINKEDIN_LOCATIONS = [
+            "Haryana, India",
+            "Chandigarh, India",
+            "Gurugram, Haryana, India",
+            "India",
+        ]
+        self.PRIORITY_NAUKRI_LOCATIONS = [
+            "Haryana",
+            "Chandigarh",
+            "Gurgaon",
+            "India",
+        ]
+
     # ==========================================
     # 1. LINKEDIN EASY APPLY + EXTERNAL (100% Free)
     # ==========================================
@@ -157,20 +171,26 @@ class JobSearcher:
     def search_jobs_for_roles(self, roles, location="India", count_per_role=25, platform="linkedin", easy_apply_only=True):
         """
         Search for jobs across specified platform.
+        location can be a single string or an ordered list of locations (priority order).
         platform can be: 'linkedin', 'naukri', 'wwr', 'yc', or 'all'
         """
         all_jobs = []
         platform = platform.lower()
+        loc_list = list(location) if isinstance(location, (list, tuple)) else [location]
 
-        for r in roles:
-            if platform in ["linkedin", "all"]:
-                all_jobs.extend(self._build_linkedin_jobs(r, location, count=count_per_role, easy_apply_only=easy_apply_only))
-            if platform in ["naukri", "all"]:
-                all_jobs.extend(self._build_naukri_jobs(r, location, experience=0))
-            if platform in ["wwr", "all"]:
-                all_jobs.extend(self._build_wwr_jobs(r))
-            if platform in ["yc", "all"]:
-                all_jobs.extend(self._build_yc_jobs(r))
+        for loc in loc_list:
+            loc_count = count_per_role if str(loc).lower() == "india" else min(count_per_role, 25)
+            for r in roles:
+                if platform in ["linkedin", "all"]:
+                    all_jobs.extend(self._build_linkedin_jobs(r, loc, count=loc_count, easy_apply_only=easy_apply_only))
+                if platform in ["naukri", "all"]:
+                    all_jobs.extend(self._build_naukri_jobs(r, loc, experience=0))
+            if platform in ["wwr", "all"] and loc == loc_list[0]:
+                for r in roles:
+                    all_jobs.extend(self._build_wwr_jobs(r))
+            if platform in ["yc", "all"] and loc == loc_list[0]:
+                for r in roles:
+                    all_jobs.extend(self._build_yc_jobs(r))
 
         return all_jobs
 
