@@ -118,10 +118,14 @@ class JobApplier:
 
         browser_args = [
             "--disable-blink-features=AutomationControlled",
+            "--no-sandbox",
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-session-crashed-bubble",
             "--hide-crash-restore-bubble",
+            "--disable-infobars",
+            "--disable-dev-shm-usage",
+            "--window-size=1280,850",
         ]
         if self.use_tor:
             browser_args.append("--proxy-server=socks5://127.0.0.1:9050")
@@ -133,15 +137,19 @@ class JobApplier:
             args=browser_args,
             user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         )
-        # Close leftover stale tabs from previous interrupted runs so only 1 clean tab stays active
-        pages = list(self.browser_context.pages)
-        self.page = pages[0] if pages else self.browser_context.new_page()
-        for stale_p in pages[1:]:
+        # Open a clean fresh tab and close stale restored tabs (prevents macOS about:blank startup hangs)
+        old_pages = list(self.browser_context.pages)
+        self.page = self.browser_context.new_page()
+        for stale_p in old_pages:
             try:
-                stale_p.close()
+                if stale_p != self.page and not stale_p.is_closed():
+                    stale_p.close()
             except Exception:
                 pass
-        Stealth().apply_stealth_sync(self.page)
+        try:
+            Stealth().apply_stealth_sync(self.page)
+        except Exception:
+            pass
 
         self.ensure_login()
 
@@ -929,6 +937,54 @@ class JobApplier:
 
         return company_name, job_desc
 
+    def _navigate_resilient(self, target_url: str) -> bool:
+        """
+        Navigates to target_url safely. If the current tab hangs on 'about:blank' or times out,
+        replaces it with a fresh tab and retries with commit -> domcontentloaded fallback.
+        """
+        for attempt in range(2):
+            try:
+                if self.page is None or self.page.is_closed():
+                    self.page = self.browser_context.new_page()
+                    try:
+                        Stealth().apply_stealth_sync(self.page)
+                    except Exception:
+                        pass
+                wait_mode = "domcontentloaded" if attempt == 0 else "commit"
+                self.page.goto(target_url, timeout=25000, wait_until=wait_mode)
+                if attempt > 0:
+                    try:
+                        self.page.wait_for_load_state("domcontentloaded", timeout=15000)
+                    except Exception:
+                        pass
+                time.sleep(3)
+                cur_u = (self.page.url or "").lower()
+                if not cur_u or cur_u == "about:blank":
+                    raise TimeoutError("Tab remained on about:blank after navigation")
+                if any(k in cur_u for k in ("/login", "/uas/login", "/authwall")):
+                    print("🔐 Session expired on new run/day — verifying LinkedIn login...")
+                    self.ensure_login()
+                    self.page.goto(target_url, timeout=25000, wait_until="domcontentloaded")
+                    time.sleep(3)
+                return True
+            except Exception as e:
+                print(f"⚠️ Navigation attempt {attempt + 1} stalled ({e}); recovering with fresh tab...")
+                try:
+                    old_page = self.page
+                    fresh = self.browser_context.new_page()
+                    try:
+                        Stealth().apply_stealth_sync(fresh)
+                    except Exception:
+                        pass
+                    self.page = fresh
+                    if old_page and old_page != fresh and not old_page.is_closed():
+                        old_page.close()
+                except Exception as rec_err:
+                    print(f"📊 Status: FAILED (Navigation Error: {rec_err})")
+                    return False
+        print("📊 Status: FAILED (Navigation Error: Tab failed to load after recovery)")
+        return False
+
     def apply_all_on_search_page(self, search_url, resume_path, user_data=None, max_apply_per_page=15, mode="both"):
         """
         Navigates to search results and iterates through all discovered job cards.
@@ -946,17 +1002,7 @@ class JobApplier:
             pass
 
         print(f"🚀 Navigating to: {search_url}")
-        try:
-            self.page.goto(search_url, timeout=45000, wait_until="domcontentloaded")
-            time.sleep(3)
-            cur_u = (self.page.url or "").lower()
-            if any(k in cur_u for k in ("/login", "/uas/login", "/authwall")):
-                print("🔐 Session expired on new run/day — verifying LinkedIn login...")
-                self.ensure_login()
-                self.page.goto(search_url, timeout=45000, wait_until="domcontentloaded")
-                time.sleep(3)
-        except Exception as e:
-            print(f"📊 Status: FAILED (Navigation Error: {e})")
+        if not self._navigate_resilient(search_url):
             return 0
 
         # Ensure any leftover overlays or messaging windows are closed
@@ -1409,7 +1455,7 @@ class JobApplier:
                             ext_page.goto(direct_url, wait_until="domcontentloaded", timeout=25000)
                         else:
                             try:
-                                with self.browser_context.expect_page(timeout=8000) as new_p:
+                                with self.browser_context.expect_page(timeout=5000) as new_p:
                                     try:
                                         ext_btn.scroll_into_view_if_needed(timeout=1000)
                                         ext_btn.click(timeout=2000)
@@ -1417,13 +1463,33 @@ class JobApplier:
                                         ext_btn.click(force=True)
                                 ext_page = new_p.value
                             except Exception:
-                                # LinkedIn sometimes shows an interstitial "Before you continue" dialog
-                                cont = self.page.locator("div[role='dialog'] button:has-text('Continue'), div[role='dialog'] a:has-text('Continue'), button:has-text('Continue applying')").first
-                                if cont and cont.is_visible(timeout=1500):
+                                # Retry JS click if standard click didn't fire React/anchor handler
+                                try:
+                                    if "linkedin.com/jobs" in (self.page.url or "").lower() and len(self.browser_context.pages) <= len(before_pages):
+                                        ext_btn.evaluate("el => el.click()")
+                                        time.sleep(1.5)
+                                except Exception:
+                                    pass
+                                # LinkedIn sometimes shows an interstitial "Before you continue" / "Continue applying" dialog
+                                for cont_sel in [
+                                    "div[role='dialog'] a[href*='/safety/go']",
+                                    "div[role='dialog'] button:has-text('Continue')",
+                                    "div[role='dialog'] a:has-text('Continue')",
+                                    "div[role='dialog'] button:has-text('Visit')",
+                                    "div[role='dialog'] a[target='_blank']",
+                                    ".artdeco-modal a[href*='http']",
+                                    "button:has-text('Continue applying')",
+                                ]:
                                     try:
-                                        with self.browser_context.expect_page(timeout=8000) as new_p:
-                                            cont.click(timeout=2000)
-                                        ext_page = new_p.value
+                                        cont = self.page.locator(cont_sel).first
+                                        if cont.count() > 0 and cont.is_visible(timeout=500):
+                                            try:
+                                                with self.browser_context.expect_page(timeout=6000) as new_p:
+                                                    cont.click(timeout=2000)
+                                                ext_page = new_p.value
+                                            except Exception:
+                                                pass
+                                            break
                                     except Exception:
                                         pass
 
@@ -1475,6 +1541,13 @@ class JobApplier:
                                     self.session_skipped_ids.add(str(jid))
                         else:
                             print("  ⏭️ External Apply did not open a target portal tab. Skipping...")
+                            if match_score >= 60:
+                                self.db.add_manual_queue(
+                                    jid, company_name, title,
+                                    direct_url or f"https://www.linkedin.com/jobs/view/{jid}/",
+                                    match_score, "External Apply tab did not open",
+                                    match_info.get("missing_skills"),
+                                )
                             if jid != "unknown":
                                 self.session_skipped_ids.add(str(jid))
                     finally:

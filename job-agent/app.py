@@ -44,10 +44,13 @@ def _launch_shared_chrome(session_dir):
         ],
         user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     )
-    # Close stale leftover tabs from any previous day/run
-    for stale_p in list(ctx.pages)[1:]:
+    # Open a fresh tab cleanly and close stale/about:blank restored tabs
+    old_pages = list(ctx.pages)
+    fresh_page = ctx.new_page()
+    for stale_p in old_pages:
         try:
-            stale_p.close()
+            if stale_p != fresh_page and not stale_p.is_closed():
+                stale_p.close()
         except Exception:
             pass
     return pw, ctx
