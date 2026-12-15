@@ -491,7 +491,7 @@ class LinkedInPremiumTools:
             if connect_btn:
                 break
 
-        # Fallback: open 'More' actions menu inside top profile card / main
+        # Fallback: open 'More' (...) actions menu inside top profile card / main
         if not connect_btn:
             for scope in search_scopes:
                 try:
@@ -499,40 +499,51 @@ class LinkedInPremiumTools:
                         "button[aria-label='More actions']",
                         "button[aria-label='More']",
                         "button[aria-label*='More actions' i]",
+                        "button[aria-label*='More' i]:not([aria-label*='notification' i]):not([aria-label*='profile' i])",
+                        "button:has(svg[id*='overflow' i]), button:has(svg[data-test-icon*='overflow' i])",
                         "div[role='button'][aria-label*='More' i]",
                         "button:has-text('More')",
                     ]:
-                        more_btn = scope.locator(more_sel).first
-                        if more_btn.count() > 0 and more_btn.is_visible(timeout=500):
+                        for more_btn in scope.locator(more_sel).all()[:3]:
+                            if not more_btn.is_visible(timeout=400):
+                                continue
                             more_btn.click(force=True)
                             rec_page.wait_for_timeout(900)
                             for _ in range(3):
                                 for m_sel in [
-                                    "div[role='menu'] [aria-label*='Invite'][aria-label*='connect' i]",
-                                    "div[role='menu'] [role='menuitem']:has-text('Connect')",
-                                    "div[role='menu'] li:has-text('Connect')",
-                                    "div[role='menu'] a:has-text('Connect')",
-                                    "div[role='menu'] div:has-text('Connect')",
-                                    "div[role='menu'] span:has-text('Connect')",
+                                    "[role='menu'] [aria-label*='Invite'][aria-label*='connect' i]",
+                                    "[role='menu'] [role='menuitem']:has-text('Connect')",
+                                    "[role='menu'] a[href*='custom-invite']",
+                                    "[role='menu'] li:has-text('Connect')",
+                                    "[role='menu'] a:has-text('Connect')",
+                                    "[role='menu'] div:has-text('Connect')",
+                                    "[role='menu'] span:has-text('Connect')",
                                     ".artdeco-dropdown__content [aria-label*='Invite'][aria-label*='connect' i]",
                                     ".artdeco-dropdown__content [role='button']:has-text('Connect')",
                                     ".artdeco-dropdown__content .artdeco-dropdown__item:has-text('Connect')",
                                     ".artdeco-dropdown__content li:has-text('Connect')",
                                     ".artdeco-dropdown__content div:has-text('Connect')",
                                     ".artdeco-dropdown__content span:has-text('Connect')",
+                                    "a[href*='/preload/custom-invite/']",
+                                    "main ~ div [role='button']:has-text('Connect'), div[id*='artdeco'] [role='menuitem']:has-text('Connect')",
                                 ]:
-                                    for menu_connect in rec_page.locator(m_sel).all()[:5]:
-                                        if _is_valid_connect_el(menu_connect):
-                                            connect_btn = menu_connect
+                                    for root in self._iter_roots(rec_page):
+                                        for menu_connect in root.locator(m_sel).all()[:5]:
+                                            if _is_valid_connect_el(menu_connect):
+                                                connect_btn = menu_connect
+                                                break
+                                        if connect_btn:
                                             break
                                     if connect_btn:
                                         break
                                 if connect_btn:
                                     break
                                 rec_page.wait_for_timeout(400)
-                            if not connect_btn:
-                                rec_page.keyboard.press("Escape")
-                                rec_page.wait_for_timeout(300)
+                            if connect_btn:
+                                break
+                            rec_page.keyboard.press("Escape")
+                            rec_page.wait_for_timeout(300)
+                        if connect_btn:
                             break
                     if connect_btn:
                         break
@@ -1170,6 +1181,7 @@ class LinkedInPremiumTools:
                 top_sec.scroll_into_view_if_needed(timeout=1000)
             except Exception:
                 pass
+            self._close_open_chat_bubbles(rec_page)
 
             # Step 1: Connect + Personalized Note
             conn_res = self._send_connection_request(rec_page, top_sec, rec_name, company_name, note)
