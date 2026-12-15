@@ -189,7 +189,46 @@ def list_portals():
     print("=" * 72)
 
 
-def run_interactive(portal_filter: str = "", batch_size: int = 5):
+INJECT_CONTROL_BAR_JS = """() => {
+    if (!document.body || document.getElementById('agy-portal-bar')) return;
+    const bar = document.createElement('div');
+    bar.id = 'agy-portal-bar';
+    bar.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:2147483647;display:flex;gap:8px;background:rgba(15,23,42,0.92);padding:8px 12px;border-radius:28px;box-shadow:0 6px 20px rgba(0,0,0,0.4);font-family:-apple-system,sans-serif;';
+    const doneBtn = document.createElement('button');
+    doneBtn.innerText = '✅ Done (Save)';
+    doneBtn.style.cssText = 'background:#057642;color:#fff;border:none;border-radius:18px;padding:7px 14px;font-size:13px;font-weight:600;cursor:pointer;';
+    doneBtn.onclick = () => { window.__agy_portal_status = 'done'; doneBtn.innerText = '💾 Saving...'; };
+    const skipBtn = document.createElement('button');
+    skipBtn.innerText = '⏭️ Skip';
+    skipBtn.style.cssText = 'background:#475569;color:#fff;border:none;border-radius:18px;padding:7px 12px;font-size:13px;font-weight:600;cursor:pointer;';
+    skipBtn.onclick = () => { window.__agy_portal_status = 'skip'; skipBtn.innerText = 'Skipping...'; };
+    bar.appendChild(doneBtn);
+    bar.appendChild(skipBtn);
+    document.body.appendChild(bar);
+}"""
+
+
+def _looks_authenticated_redirect(initial_url: str, current_url: str) -> bool:
+    """True only when URL leaves auth/signup/challenge pages for a logged-in dashboard/onboarding path."""
+    cur = (current_url or "").lower().split("?")[0]
+    init = (initial_url or "").lower().split("?")[0]
+    if not cur or cur == "about:blank" or cur == init:
+        return False
+    blocked_cues = (
+        "login", "signin", "sign_in", "signup", "sign-up", "sign_up",
+        "register", "registration", "createaccount", "auth", "joinnow",
+        "challenge", "captcha", "verify", "otp", "sso", "oauth", "accounts.google"
+    )
+    if any(k in cur for k in blocked_cues):
+        return False
+    auth_cues = (
+        "mnjuser", "homepage", "dashboard", "onboarding", "profile",
+        "welcome", "candidate/home", "student/dashboard", "myshine", "feed"
+    )
+    return any(k in cur for k in auth_cues)
+
+
+def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_batch_sec: int = 900):
     script_dir = os.path.dirname(os.path.abspath(__file__))
     data_dir = os.path.join(script_dir, "data")
     status_file = os.path.join(data_dir, "portal_profiles.json")
@@ -217,7 +256,7 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5):
             saved_status = {}
 
     print("\n" + "=" * 72)
-    print("🪟 ASSISTED MULTI-WINDOW PROFILE SETUP (1 CHROME WINDOW PER WEBSITE)")
+    print("🪟 HANDS-FREE MULTI-WINDOW PORTAL SETUP (NO TERMINAL ENTER NEEDED!)")
     print(f"👤 Candidate: {user_data['name']} | {user_data['email']} | +91-{user_data['phone']}")
     print(f"📍 Address:   {user_data['address']} ({user_data['postal_code']})")
     print(f"📄 Resume:    {os.path.basename(resume_path)} | Batch Windows: {batch_size}")
@@ -228,14 +267,14 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5):
         for b_start in range(0, len(selected), batch_size):
             batch = selected[b_start : b_start + batch_size]
             print(f"\n🚀 Opening Batch ({b_start + 1}..{b_start + len(batch)} of {len(selected)}): {len(batch)} separate Chrome windows...")
-            opened_contexts = []
+            window_entries = []
             try:
                 for offset, portal in enumerate(batch):
                     portal_session_dir = get_portal_session_dir(portal["id"], data_dir=data_dir)
                     clean_chrome_profile_state(portal_session_dir)
                     win_x = 40 + (offset * 55)
                     win_y = 40 + (offset * 40)
-                    print(f"  🪟 Window #{offset + 1}: {portal['name']} ({portal_session_dir})")
+                    print(f"  🪟 Window #{offset + 1}: {portal['name']}")
                     ctx = p.chromium.launch_persistent_context(
                         user_data_dir=portal_session_dir,
                         headless=False,
@@ -254,36 +293,85 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5):
                         ],
                         user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
                     )
-                    opened_contexts.append((portal, ctx))
                     page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                    init_url = portal["url"]
                     try:
                         page.goto(portal["url"], timeout=25000, wait_until="domcontentloaded")
                         time.sleep(1.5)
+                        init_url = page.url or portal["url"]
                         filled = prefill_public_signup_fields(page, user_data, resume_path)
                         if filled:
                             print(f"    ✍️ [{portal['name']}] Pre-filled: {', '.join(filled)}")
-                        else:
-                            print(f"    ℹ️ [{portal['name']}] Open in Window #{offset + 1} — ready for Google/OTP/Profile setup.")
+                        page.evaluate(INJECT_CONTROL_BAR_JS)
                     except Exception as e:
                         print(f"    ⚠️ [{portal['name']}] Navigation note: {e}")
+                    window_entries.append({
+                        "portal": portal,
+                        "ctx": ctx,
+                        "page": page,
+                        "session_dir": portal_session_dir,
+                        "init_url": init_url,
+                        "opened_at": time.time(),
+                        "done": False,
+                    })
 
-                print("\n  👉 Har Chrome window mein sirf ussi website ki OTP / Password / CAPTCHA / Profile complete karein.")
-                ans = input("  ⏎ Is batch ke sabhi windows complete hone par ENTER dabayein (ya 'quit' likhein): ").strip().lower()
-                for portal, _ in opened_contexts:
-                    saved_status[portal["id"]] = {
-                        "name": portal["name"],
-                        "session_dir": get_portal_session_dir(portal["id"], data_dir=data_dir),
-                        "status": "skipped" if ans == "skip" else "session_saved",
-                        "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                    }
-                with open(status_file, "w", encoding="utf-8") as f:
-                    json.dump(saved_status, f, indent=2)
-                if ans == "quit":
-                    break
+                print("\n  👉 Terminal mein kuch PRESS nahi karna! Har Chrome window mein OTP/Password complete hone par:")
+                print("     • Dashboard par jaate hi auto-save hoga, YA window mein bottom-right '✅ Done (Save)' dabao / window band karo.")
+                batch_start_ts = time.time()
+                while any(not w["done"] for w in window_entries) and (time.time() - batch_start_ts < max_wait_per_batch_sec):
+                    for w in window_entries:
+                        if w["done"]:
+                            continue
+                        portal = w["portal"]
+                        ctx = w["ctx"]
+                        pg = w["page"]
+                        try:
+                            open_pages = [x for x in ctx.pages if not x.is_closed()]
+                            if not open_pages:
+                                w["done"] = True
+                                saved_status[portal["id"]] = {
+                                    "name": portal["name"],
+                                    "session_dir": w["session_dir"],
+                                    "status": "session_saved",
+                                    "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                }
+                                print(f"  ✅ [{portal['name']}] Window closed — session saved!")
+                                continue
+                            active_pg = open_pages[-1]
+                            try:
+                                active_pg.evaluate(INJECT_CONTROL_BAR_JS)
+                            except Exception:
+                                pass
+                            flag = ""
+                            try:
+                                flag = active_pg.evaluate("() => window.__agy_portal_status || ''")
+                            except Exception:
+                                pass
+                            cur_u = active_pg.url or ""
+                            auto_done = (time.time() - w["opened_at"] >= 6.0) and _looks_authenticated_redirect(w["init_url"], cur_u)
+                            if flag in ("done", "skip") or auto_done:
+                                w["done"] = True
+                                st = "skipped" if flag == "skip" else "session_saved"
+                                saved_status[portal["id"]] = {
+                                    "name": portal["name"],
+                                    "session_dir": w["session_dir"],
+                                    "status": st,
+                                    "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                }
+                                print(f"  {'⏭️' if st == 'skipped' else '✅'} [{portal['name']}] {st} ({cur_u[:60]})")
+                                try:
+                                    ctx.close()
+                                except Exception:
+                                    pass
+                        except Exception:
+                            w["done"] = True
+                    with open(status_file, "w", encoding="utf-8") as f:
+                        json.dump(saved_status, f, indent=2)
+                    time.sleep(1.5)
             finally:
-                for _, ctx in opened_contexts:
+                for w in window_entries:
                     try:
-                        ctx.close()
+                        w["ctx"].close()
                     except Exception:
                         pass
 
