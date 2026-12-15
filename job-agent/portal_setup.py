@@ -456,15 +456,16 @@ def auto_advance_portal_window(page, portal_id: str, user_data: dict, resume_pat
                 if _click_if_visible(page, page.locator("[data-val='fresher'], div:has-text(\"I'm a fresher\"), h2:has-text(\"I'm a fresher\")"), force=True):
                     done_acts.add("naukri_fresher")
                     actions.append("select:I'm a fresher")
-            if "naukri_submit" not in done_acts and portal_password:
+            if portal_password:
                 try:
                     pw = page.locator("input[type='password']").first
                     if pw.is_visible(timeout=150) and (pw.input_value() or "").strip():
                         if "nlogin" in (page.url or "").lower():
-                            if _click_if_visible(page, page.locator("button[type='submit']:has-text('Login'), button.loginButton")):
-                                done_acts.add("naukri_login_submit")
-                                actions.append("click:Login")
-                        else:
+                            if "naukri_login_submit" not in done_acts:
+                                if _click_if_visible(page, page.locator("button[type='submit']:has-text('Login'), button.loginButton")):
+                                    done_acts.add("naukri_login_submit")
+                                    actions.append("click:Login")
+                        elif "naukri_submit" not in done_acts:
                             if _click_if_visible(page, page.locator("button[type='submit']:has-text('Register now'), button.submitbtn")):
                                 done_acts.add("naukri_submit")
                                 actions.append("click:Register now")
@@ -477,14 +478,17 @@ def auto_advance_portal_window(page, portal_id: str, user_data: dict, resume_pat
                 page.goto("https://wellfound.com/login", timeout=15000, wait_until="domcontentloaded")
                 actions.append("goto:wellfound/login")
                 return actions
-            if "wf_submit" not in done_acts and portal_password:
+            if portal_password:
                 try:
                     pw = page.locator("input[type='password']").first
                     em = page.locator("input[type='email'], input[name='username']").first
                     if pw.is_visible(timeout=150) and (pw.input_value() or "").strip() and em.is_visible(timeout=150) and (em.input_value() or "").strip():
-                        if _click_if_visible(page, page.locator("input[type='submit'], button[type='submit']:has-text('Sign up'), button[type='submit']:has-text('Log in')")):
-                            done_acts.add("wf_submit")
-                            actions.append("click:Submit")
+                        on_login = "/login" in (page.url or "").lower()
+                        act_key = "wf_login_submit" if on_login else "wf_submit"
+                        if act_key not in done_acts:
+                            if _click_if_visible(page, page.locator("input[type='submit'], button[type='submit']:has-text('Sign up'), button[type='submit']:has-text('Log in')")):
+                                done_acts.add(act_key)
+                                actions.append("click:Log in" if on_login else "click:Sign up")
                 except Exception:
                     pass
 
