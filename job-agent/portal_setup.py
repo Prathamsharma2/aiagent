@@ -127,7 +127,25 @@ def _click_if_visible(page, loc, timeout: int = 1200, force: bool = False) -> bo
     return False
 
 
-def _fill_text_control(el, value: str, label: str, filled: list[str]) -> bool:
+def _load_portal_password(data_dir: str = "") -> str:
+    """Loads user-configured portal password from env or gitignored data/portal_credentials.json."""
+    env_pw = (os.environ.get("PORTAL_PASSWORD") or "").strip()
+    if env_pw:
+        return env_pw
+    if not data_dir:
+        data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+    cred_path = os.path.join(data_dir, "portal_credentials.json")
+    if os.path.exists(cred_path):
+        try:
+            with open(cred_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return str(data.get("portal_password") or "").strip()
+        except Exception:
+            pass
+    return ""
+
+
+def _fill_text_control(el, value: str, label: str, filled: list[str], mask_log: bool = False) -> bool:
     """Fills an input/textarea cleanly using Playwright fill + blur so React/Angular state updates."""
     try:
         el.scroll_into_view_if_needed(timeout=400)
@@ -137,17 +155,16 @@ def _fill_text_control(el, value: str, label: str, filled: list[str]) -> bool:
             el.evaluate("e => { e.dispatchEvent(new Event('input', {bubbles:true})); e.dispatchEvent(new Event('change', {bubbles:true})); }")
         except Exception:
             pass
-        filled.append(f"{label}={value[:32]}")
+        filled.append(f"{label}=***" if mask_log else f"{label}={value[:32]}")
         return True
     except Exception:
         return False
 
 
-def prefill_public_signup_fields(page, user_data: dict, resume_path: str) -> list[str]:
+def prefill_public_signup_fields(page, user_data: dict, resume_path: str, portal_password: str = "") -> list[str]:
     """
-    Safely pre-fills non-sensitive signup and onboarding profile fields (name, email, phone,
-    location, education, skills, links, bio, resume, Terms checkboxes) from profile.json.
-    Never guesses OTPs, CAPTCHAs, or invents passwords.
+    Safely pre-fills signup and onboarding profile fields (name, email, phone, optional user password,
+    location, education, skills, links, bio, resume, Terms checkboxes). Never solves CAPTCHAs or OTPs.
     """
     filled = []
     if not page:
@@ -270,6 +287,18 @@ def prefill_public_signup_fields(page, user_data: dict, resume_path: str) -> lis
     except Exception:
         pass
 
+    # Fill password fields when user explicitly configured portal_password locally
+    if portal_password:
+        try:
+            for pw in page.locator("input[type='password']").all()[:4]:
+                try:
+                    if pw.is_visible(timeout=80) and pw.is_enabled() and not (pw.input_value() or "").strip():
+                        _fill_text_control(pw, portal_password, "password", filled, mask_log=True)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
     # Safely check Terms / Privacy Policy checkboxes
     try:
         for cb in page.locator("input[type='checkbox']").all()[:10]:
@@ -325,11 +354,10 @@ def _detect_pending_user_blocker(page) -> str:
     return "🤖 Auto-filling active..."
 
 
-def auto_advance_portal_window(page, portal_id: str, user_data: dict, resume_path: str, wstate: dict) -> list[str]:
+def auto_advance_portal_window(page, portal_id: str, user_data: dict, resume_path: str, wstate: dict, portal_password: str = "") -> list[str]:
     """
-    Continuously fills new step fields AND clicks safe non-paid portal signup/onboarding CTAs
-    (Cutshort Get started -> Agree -> Login via phone; Hirist Register; Naukri Fresher card;
-    Instahyre Get started; Foundit cookie/username) without ever spamming clicks.
+    Continuously fills new step fields (including user-configured portal_password) AND submits
+    non-CAPTCHA signup/login steps once per page state, switching signup->login if account exists.
     """
     actions = []
     if not page:
@@ -340,11 +368,29 @@ def auto_advance_portal_window(page, portal_id: str, user_data: dict, resume_pat
     if wstate.get("last_url") != last_url:
         wstate["last_url"] = last_url
 
-    # 1. Fill any newly rendered visible inputs / upload resume / accept terms
-    filled = prefill_public_signup_fields(page, user_data, resume_path)
+    # 1. Fill any newly rendered visible inputs / password / resume / terms
+    filled = prefill_public_signup_fields(page, user_data, resume_path, portal_password=portal_password)
     actions.extend(filled)
 
-    # 2. Portal-specific landing/wizard clicks (each executed at most once per step/key)
+    # Guard: never click Submit automatically if CAPTCHA or empty OTP box is waiting for user
+    try:
+        blocker_info = page.evaluate("""() => {
+            const visible = el => el && el.offsetParent !== null && !el.disabled;
+            const inputs = Array.from(document.querySelectorAll('input'));
+            const emptyOtp = inputs.some(i => visible(i) && !(i.value || '').trim() && /otp|verify/i.test((i.name||'')+(i.id||'')+(i.placeholder||'')) && (i.name||'').toLowerCase() !== 'otpidentifier');
+            const bodyTxt = (document.body?.innerText || '').slice(0, 3500).toLowerCase();
+            const hasCaptcha = /captcha|security check|verify you are human|just a moment/.test(bodyTxt) || !!document.querySelector('[name*=turnstile],[src*=recaptcha],[src*=hcaptcha]');
+            return { emptyOtp, hasCaptcha, bodyTxt };
+        }""")
+    except Exception:
+        blocker_info = {"emptyOtp": False, "hasCaptcha": False, "bodyTxt": ""}
+
+    if blocker_info.get("hasCaptcha") or blocker_info.get("emptyOtp"):
+        return actions
+
+    body_txt = blocker_info.get("bodyTxt") or ""
+
+    # 2. Portal-specific landing/wizard clicks & submit
     try:
         if portal_id == "hirist":
             if "hirist_gotit" not in done_acts:
@@ -388,8 +434,7 @@ def auto_advance_portal_window(page, portal_id: str, user_data: dict, resume_pat
                     done_acts.add("cutshort_phone_btn")
                     actions.append("click:Login using phone")
                     page.wait_for_timeout(400)
-                    actions.extend(prefill_public_signup_fields(page, user_data, resume_path))
-            # If phone + email are both filled on Cutshort, click Get login link once!
+                    actions.extend(prefill_public_signup_fields(page, user_data, resume_path, portal_password=portal_password))
             if "cutshort_submit" not in done_acts:
                 try:
                     ph = page.locator("input[name='phone'], input[type='tel']").first
@@ -402,10 +447,46 @@ def auto_advance_portal_window(page, portal_id: str, user_data: dict, resume_pat
                     pass
 
         elif portal_id == "naukri":
+            if "naukri_switch_login" not in done_acts and ("already registered" in body_txt or "email is already" in body_txt or "mobile number is already" in body_txt):
+                done_acts.add("naukri_switch_login")
+                page.goto("https://www.naukri.com/nlogin/login", timeout=15000, wait_until="domcontentloaded")
+                actions.append("goto:nlogin")
+                return actions
             if "naukri_fresher" not in done_acts:
                 if _click_if_visible(page, page.locator("[data-val='fresher'], div:has-text(\"I'm a fresher\"), h2:has-text(\"I'm a fresher\")"), force=True):
                     done_acts.add("naukri_fresher")
                     actions.append("select:I'm a fresher")
+            if "naukri_submit" not in done_acts and portal_password:
+                try:
+                    pw = page.locator("input[type='password']").first
+                    if pw.is_visible(timeout=150) and (pw.input_value() or "").strip():
+                        if "nlogin" in (page.url or "").lower():
+                            if _click_if_visible(page, page.locator("button[type='submit']:has-text('Login'), button.loginButton")):
+                                done_acts.add("naukri_login_submit")
+                                actions.append("click:Login")
+                        else:
+                            if _click_if_visible(page, page.locator("button[type='submit']:has-text('Register now'), button.submitbtn")):
+                                done_acts.add("naukri_submit")
+                                actions.append("click:Register now")
+                except Exception:
+                    pass
+
+        elif portal_id == "wellfound":
+            if "wf_switch_login" not in done_acts and ("already been taken" in body_txt or "already exists" in body_txt):
+                done_acts.add("wf_switch_login")
+                page.goto("https://wellfound.com/login", timeout=15000, wait_until="domcontentloaded")
+                actions.append("goto:wellfound/login")
+                return actions
+            if "wf_submit" not in done_acts and portal_password:
+                try:
+                    pw = page.locator("input[type='password']").first
+                    em = page.locator("input[type='email'], input[name='username']").first
+                    if pw.is_visible(timeout=150) and (pw.input_value() or "").strip() and em.is_visible(timeout=150) and (em.input_value() or "").strip():
+                        if _click_if_visible(page, page.locator("input[type='submit'], button[type='submit']:has-text('Sign up'), button[type='submit']:has-text('Log in')")):
+                            done_acts.add("wf_submit")
+                            actions.append("click:Submit")
+                except Exception:
+                    pass
 
         elif portal_id == "instahyre":
             if "instahyre_submit" not in done_acts:
@@ -421,6 +502,35 @@ def auto_advance_portal_window(page, portal_id: str, user_data: dict, resume_pat
                             actions.append("click:Get started")
                 except Exception:
                     pass
+            elif "instahyre_step2" not in done_acts:
+                if _click_if_visible(page, page.locator("button[type='submit']:has-text('Continue'), button[type='submit']:has-text('Save'), button[type='submit']:has-text('Submit')")):
+                    done_acts.add("instahyre_step2")
+                    actions.append("click:Continue")
+
+        elif portal_id == "shine":
+            if "shine_submit" not in done_acts and portal_password:
+                try:
+                    pw = page.locator("#id_password, input[type='password']").first
+                    cb = page.locator("#id_privacy, input[type='checkbox']").first
+                    if pw.is_visible(timeout=150) and (pw.input_value() or "").strip():
+                        if cb.is_visible(timeout=150) and not cb.is_checked():
+                            cb.check(force=True)
+                        if _click_if_visible(page, page.locator("#registerButton, button:has-text('Register')")):
+                            done_acts.add("shine_submit")
+                            actions.append("click:Register")
+                except Exception:
+                    pass
+
+        elif portal_id == "internshala":
+            if "internshala_submit" not in done_acts and portal_password:
+                try:
+                    pw = page.locator("input[type='password']").first
+                    if pw.is_visible(timeout=150) and (pw.input_value() or "").strip():
+                        if _click_if_visible(page, page.locator("#registration_submit, button[type='submit']:has-text('Sign up'), button[type='submit']:has-text('Register')")):
+                            done_acts.add("internshala_submit")
+                            actions.append("click:Sign up")
+                except Exception:
+                    pass
 
         elif portal_id == "foundit":
             if "foundit_cookie" not in done_acts:
@@ -433,6 +543,15 @@ def auto_advance_portal_window(page, portal_id: str, user_data: dict, resume_pat
                 if _click_if_visible(page, page.locator("label:has-text('College Student'), label:has-text('Fresher'), mat-radio-button:has-text('Student')"), force=True):
                     done_acts.add("unstop_role")
                     actions.append("select:Student")
+            if "unstop_submit" not in done_acts:
+                try:
+                    ph = page.locator("input[type='tel']").first
+                    if ph.is_visible(timeout=150) and (ph.input_value() or "").strip():
+                        if _click_if_visible(page, page.locator("button:has-text('Create account')")):
+                            done_acts.add("unstop_submit")
+                            actions.append("click:Create account")
+                except Exception:
+                    pass
 
         elif portal_id == "apna":
             if "apna_submit" not in done_acts:
@@ -606,6 +725,7 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_b
     os.makedirs(data_dir, exist_ok=True)
 
     user_data = get_user_data_dict()
+    portal_password = _load_portal_password(data_dir)
     resume_path = os.path.join(script_dir, "resume", "MYRESUME.pdf")
     if not os.path.exists(resume_path):
         resume_path = os.path.join(script_dir, "resume", "Pratham_Sharma_Resume_Improved.pdf")
@@ -656,7 +776,7 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_b
                         page.goto(portal["url"], timeout=25000, wait_until="domcontentloaded")
                         time.sleep(1.5)
                         init_url = page.url or portal["url"]
-                        acted = auto_advance_portal_window(page, portal["id"], user_data, resume_path, wstate)
+                        acted = auto_advance_portal_window(page, portal["id"], user_data, resume_path, wstate, portal_password=portal_password)
                         if acted:
                             print(f"    🤖 [{portal['name']}] Auto-applied: {', '.join(acted)}", flush=True)
                         bar_msg = _detect_pending_user_blocker(page)
@@ -700,7 +820,7 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_b
                                 continue
 
                             active_pg = open_pages[-1]
-                            acted = auto_advance_portal_window(active_pg, portal["id"], user_data, resume_path, w["wstate"])
+                            acted = auto_advance_portal_window(active_pg, portal["id"], user_data, resume_path, w["wstate"], portal_password=portal_password)
                             if acted:
                                 print(f"    🤖 [{portal['name']}] Step update: {', '.join(acted)}", flush=True)
 

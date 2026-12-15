@@ -37,8 +37,11 @@ ENV/
 
 # Browser sessions, cache and cookies (Sensitive login & session data)
 **/browser_session/
+**/browser_sessions/
 data/browser_session/
 job-agent/data/browser_session/
+job-agent/data/browser_sessions/
+job-agent/data/portal_credentials.json
 *.pma
 
 # Application logs & screenshots
