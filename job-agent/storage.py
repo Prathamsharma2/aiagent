@@ -1,21 +1,107 @@
 import glob
 import json
 import os
+import signal
 import sqlite3
+import subprocess
 import time
 
 
+def _stop_profile_browsers(abs_session_dir: str):
+    """Terminates any live Chrome/Chromium process holding locks on `abs_session_dir`."""
+    candidate_pids = set()
+    lock_link = os.path.join(abs_session_dir, "SingletonLock")
+    if os.path.islink(lock_link):
+        try:
+            target = os.readlink(lock_link)
+            pid_part = target.rsplit("-", 1)[-1]
+            if pid_part.isdigit():
+                candidate_pids.add(int(pid_part))
+        except Exception:
+            pass
+
+    try:
+        out = subprocess.check_output(
+            ["pgrep", "-f", f"--user-data-dir={abs_session_dir}"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        for line in out.splitlines():
+            line = line.strip()
+            if line.isdigit():
+                candidate_pids.add(int(line))
+    except Exception:
+        pass
+
+    candidate_pids.discard(os.getpid())
+    if not candidate_pids:
+        return
+
+    verified_pids = []
+    for pid in sorted(candidate_pids):
+        try:
+            cmd = subprocess.check_output(
+                ["ps", "-p", str(pid), "-o", "command="],
+                stderr=subprocess.DEVNULL,
+                text=True,
+            ).strip()
+            if cmd and ("Chrome" in cmd or "Chromium" in cmd):
+                verified_pids.append(pid)
+                os.kill(pid, signal.SIGTERM)
+        except Exception:
+            pass
+
+    if not verified_pids:
+        return
+
+    deadline = time.time() + 2.5
+    while time.time() < deadline:
+        alive = []
+        for pid in verified_pids:
+            try:
+                os.kill(pid, 0)
+                alive.append(pid)
+            except OSError:
+                pass
+        if not alive:
+            break
+        time.sleep(0.15)
+
+    for pid in verified_pids:
+        try:
+            os.kill(pid, 0)
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    time.sleep(0.2)
+
+
 def clean_chrome_profile_state(session_dir: str):
-    """Clears stale Chromium locks and crash flags so Chrome never shows 'Restore pages?' on next-day runs."""
+    """Stops stale same-profile Chrome locks and clears crash flags so Chrome never shows profile error or 'Restore pages?' modals."""
     if not session_dir:
         return
-    os.makedirs(session_dir, exist_ok=True)
-    for lock_file in glob.glob(os.path.join(session_dir, "Singleton*")):
+    abs_session_dir = os.path.abspath(session_dir)
+    os.makedirs(abs_session_dir, exist_ok=True)
+    _stop_profile_browsers(abs_session_dir)
+
+    for lock_file in glob.glob(os.path.join(abs_session_dir, "Singleton*")):
         try:
             os.remove(lock_file)
         except Exception:
             pass
-    prefs_path = os.path.join(session_dir, "Default", "Preferences")
+
+    local_state_path = os.path.join(abs_session_dir, "Local State")
+    if os.path.exists(local_state_path):
+        try:
+            with open(local_state_path, "r", encoding="utf-8") as f:
+                json.load(f)
+        except Exception:
+            try:
+                os.remove(local_state_path)
+            except Exception:
+                pass
+
+    prefs_path = os.path.join(abs_session_dir, "Default", "Preferences")
     if os.path.exists(prefs_path):
         try:
             with open(prefs_path, "r", encoding="utf-8") as f:
@@ -27,7 +113,10 @@ def clean_chrome_profile_state(session_dir: str):
                 with open(prefs_path, "w", encoding="utf-8") as f:
                     json.dump(prefs, f)
         except Exception:
-            pass
+            try:
+                os.remove(prefs_path)
+            except Exception:
+                pass
 
 
 def get_portal_session_dir(portal_id: str, data_dir: str = None) -> str:

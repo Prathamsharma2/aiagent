@@ -1,4 +1,5 @@
 import os
+import signal
 import sys
 import json
 import time
@@ -262,6 +263,20 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_b
     print(f"📄 Resume:    {os.path.basename(resume_path)} | Batch Windows: {batch_size}")
     print("=" * 72)
 
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+        sys.stderr.reconfigure(line_buffering=True)
+    except Exception:
+        pass
+
+    def _graceful_exit(signum, frame):
+        raise KeyboardInterrupt(f"Signal {signum} received")
+
+    try:
+        signal.signal(signal.SIGTERM, _graceful_exit)
+    except Exception:
+        pass
+
     batch_size = max(1, min(batch_size, 5))
     with sync_playwright() as p:
         for b_start in range(0, len(selected), batch_size):
@@ -274,25 +289,53 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_b
                     clean_chrome_profile_state(portal_session_dir)
                     win_x = 40 + (offset * 55)
                     win_y = 40 + (offset * 40)
-                    print(f"  🪟 Window #{offset + 1}: {portal['name']}")
-                    ctx = p.chromium.launch_persistent_context(
-                        user_data_dir=portal_session_dir,
-                        headless=False,
-                        channel="chrome",
-                        args=[
-                            "--disable-blink-features=AutomationControlled",
-                            "--no-sandbox",
-                            "--no-first-run",
-                            "--no-default-browser-check",
-                            "--disable-session-crashed-bubble",
-                            "--hide-crash-restore-bubble",
-                            "--disable-infobars",
-                            "--disable-dev-shm-usage",
-                            f"--window-position={win_x},{win_y}",
-                            "--window-size=1180,800",
-                        ],
-                        user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-                    )
+                    print(f"  🪟 Window #{offset + 1}: {portal['name']}", flush=True)
+                    launch_args = [
+                        "--disable-blink-features=AutomationControlled",
+                        "--no-sandbox",
+                        "--no-first-run",
+                        "--no-default-browser-check",
+                        "--disable-session-crashed-bubble",
+                        "--hide-crash-restore-bubble",
+                        "--disable-infobars",
+                        "--disable-dev-shm-usage",
+                        "--password-store=basic",
+                        "--use-mock-keychain",
+                        f"--window-position={win_x},{win_y}",
+                        "--window-size=1180,800",
+                    ]
+                    ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                    ctx = None
+                    try:
+                        ctx = p.chromium.launch_persistent_context(
+                            user_data_dir=portal_session_dir,
+                            headless=False,
+                            channel="chrome",
+                            args=launch_args,
+                            user_agent=ua,
+                            timeout=20000,
+                        )
+                    except Exception as first_err:
+                        print(f"    ⚠️ [{portal['name']}] Chrome launch note ({first_err}); retrying cleanly...", flush=True)
+                        clean_chrome_profile_state(portal_session_dir)
+                        try:
+                            ctx = p.chromium.launch_persistent_context(
+                                user_data_dir=portal_session_dir,
+                                headless=False,
+                                channel="chrome",
+                                args=launch_args,
+                                user_agent=ua,
+                                timeout=20000,
+                            )
+                        except Exception:
+                            ctx = p.chromium.launch_persistent_context(
+                                user_data_dir=portal_session_dir,
+                                headless=False,
+                                args=launch_args,
+                                user_agent=ua,
+                                timeout=20000,
+                            )
+                    time.sleep(0.35)
                     page = ctx.pages[0] if ctx.pages else ctx.new_page()
                     init_url = portal["url"]
                     try:
