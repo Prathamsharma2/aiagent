@@ -30,6 +30,24 @@ def clean_chrome_profile_state(session_dir: str):
             pass
 
 
+def get_portal_session_dir(portal_id: str, data_dir: str = None) -> str:
+    """
+    Returns an isolated Chrome profile directory per platform so every website opens
+    in its own dedicated Chrome window (with zero cross-site tab collision).
+    LinkedIn keeps the legacy `data/browser_session` dir to preserve existing auth.
+    """
+    import re
+    if not data_dir:
+        data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+    clean_id = re.sub(r"[^a-z0-9_-]", "_", (portal_id or "default").strip().lower())
+    if clean_id == "linkedin":
+        session_dir = os.path.join(data_dir, "browser_session")
+    else:
+        session_dir = os.path.join(data_dir, "browser_sessions", clean_id)
+    os.makedirs(session_dir, exist_ok=True)
+    return session_dir
+
+
 class JobDatabase:
     """
     Crash-safe SQLite storage layer (`job-agent/data/jobs.db`) replacing brittle

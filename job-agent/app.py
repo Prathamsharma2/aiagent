@@ -165,23 +165,21 @@ def run_agent():
     session_dir = os.path.join(script_dir, "data", "browser_session")
 
     # ==========================================
-    # COMBINED MODE: LINKEDIN + NAUKRI TOGETHER (2 Tabs in 1 Chrome Window!)
+    # COMBINED MODE: DEDICATED CHROME WINDOW PER PLATFORM
+    # Window 1 -> LinkedIn only (Easy Apply / External ATS / Recruiter tabs)
+    # Window 2 -> Naukri only
     # ==========================================
     if platform in ["all", "both"]:
         print("\n" + "=" * 60)
-        print("⚡ RUNNING LINKEDIN + NAUKRI TOGETHER (ROUND-ROBIN MULTI-TAB)")
+        print("🪟 RUNNING EACH PLATFORM IN ITS OWN DEDICATED CHROME WINDOW")
+        print("   • Window 1: LinkedIn only | Window 2: Naukri only | Window 3: WWR only")
         print("=" * 60)
-        pw, ctx = _launch_shared_chrome(session_dir)
+        lock_single_resume = (track != "all") or (os.path.basename(default_resume).lower() == "myresume.pdf")
+        applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=lock_single_resume, allow_external=True)
+        naukri = NaukriApplier(headless=False)
         try:
-            li_page = ctx.pages[0] if ctx.pages else ctx.new_page()
-            naukri_page = ctx.new_page()
-
-            lock_single_resume = (track != "all") or (os.path.basename(default_resume).lower() == "myresume.pdf")
-            applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=lock_single_resume, allow_external=True)
-            applier.attach_shared_session(ctx, li_page)
-
-            naukri = NaukriApplier(headless=False)
-            naukri.attach_shared_session(ctx, naukri_page)
+            applier.start_session()
+            naukri.start_session()
             naukri.ensure_login()
 
             # Phase 1 in Combined Mode: Strictly Easy Apply on LinkedIn (+ Naukri alongside) UNTIL Easy Apply limit is reached
@@ -284,11 +282,11 @@ def run_agent():
                             print(f"❌ Error in LinkedIn External turn for {role}: {e}")
         finally:
             try:
-                ctx.close()
+                applier.stop_session()
             except Exception:
                 pass
             try:
-                pw.stop()
+                naukri.stop_session()
             except Exception:
                 pass
 

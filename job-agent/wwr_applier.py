@@ -8,6 +8,7 @@ from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
 
 from free_guard import FreeGuard
+from storage import clean_chrome_profile_state, get_portal_session_dir
 
 class WWRApplier:
     """
@@ -28,7 +29,7 @@ class WWRApplier:
         self.browser = None
         self.page = None
         self.script_dir = os.path.dirname(os.path.abspath(__file__))
-        self.session_dir = os.path.join(self.script_dir, "data", "browser_session")
+        self.session_dir = get_portal_session_dir("wwr", os.path.join(self.script_dir, "data"))
         self.applied_file = os.path.join(self.script_dir, "data", "applied_wwr_jobs.json")
         self.applied_ids = self._load_applied_ids()
 
@@ -91,6 +92,7 @@ class WWRApplier:
     def start_session(self):
         if self.browser is not None:
             return
+        clean_chrome_profile_state(self.session_dir)
         self.playwright = sync_playwright().start()
         self.browser = self.playwright.chromium.launch_persistent_context(
             user_data_dir=self.session_dir,

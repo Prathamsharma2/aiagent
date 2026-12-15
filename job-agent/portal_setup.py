@@ -6,7 +6,7 @@ from playwright.sync_api import sync_playwright
 
 from free_guard import FreeGuard
 from profile_loader import get_user_data_dict
-from storage import clean_chrome_profile_state
+from storage import clean_chrome_profile_state, get_portal_session_dir
 
 
 FREE_JOB_PORTALS = [
@@ -189,10 +189,9 @@ def list_portals():
     print("=" * 72)
 
 
-def run_interactive(portal_filter: str = ""):
+def run_interactive(portal_filter: str = "", batch_size: int = 5):
     script_dir = os.path.dirname(os.path.abspath(__file__))
     data_dir = os.path.join(script_dir, "data")
-    session_dir = os.path.join(data_dir, "browser_session")
     status_file = os.path.join(data_dir, "portal_profiles.json")
     os.makedirs(data_dir, exist_ok=True)
 
@@ -209,7 +208,6 @@ def run_interactive(portal_filter: str = ""):
             print(f"⚠️ No matching portal for '{portal_filter}'. Showing all.")
             selected = FREE_JOB_PORTALS
 
-    clean_chrome_profile_state(session_dir)
     saved_status = {}
     if os.path.exists(status_file):
         try:
@@ -219,66 +217,77 @@ def run_interactive(portal_filter: str = ""):
             saved_status = {}
 
     print("\n" + "=" * 72)
-    print("🛠️  ASSISTED MULTI-PORTAL PROFILE SETUP (NO CAPTCHA / OTP BYPASS)")
+    print("🪟 ASSISTED MULTI-WINDOW PROFILE SETUP (1 CHROME WINDOW PER WEBSITE)")
     print(f"👤 Candidate: {user_data['name']} | {user_data['email']} | +91-{user_data['phone']}")
     print(f"📍 Address:   {user_data['address']} ({user_data['postal_code']})")
-    print(f"📄 Resume:    {os.path.basename(resume_path)}")
+    print(f"📄 Resume:    {os.path.basename(resume_path)} | Batch Windows: {batch_size}")
     print("=" * 72)
 
+    batch_size = max(1, min(batch_size, 5))
     with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(
-            user_data_dir=session_dir,
-            headless=False,
-            channel="chrome",
-            args=[
-                "--disable-blink-features=AutomationControlled",
-                "--no-sandbox",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-session-crashed-bubble",
-                "--hide-crash-restore-bubble",
-                "--disable-infobars",
-                "--disable-dev-shm-usage",
-                "--window-size=1280,850",
-            ],
-            user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        )
-        try:
-            for idx, portal in enumerate(selected, 1):
-                print(f"\n[{idx}/{len(selected)}] 🌐 Opening {portal['name']} -> {portal['url']}")
-                page = ctx.new_page()
-                try:
-                    page.goto(portal["url"], timeout=25000, wait_until="domcontentloaded")
-                    time.sleep(2.0)
-                    filled = prefill_public_signup_fields(page, user_data, resume_path)
-                    if filled:
-                        print(f"  ✍️ Pre-filled: {', '.join(filled)}")
-                    else:
-                        print("  ℹ️ No unauthenticated text fields detected yet (or Google/OTP button screen).")
-                    print("  👉 Chrome mein OTP / Password / Profile verify complete karein (Free plan only).")
-                    ans = input("  ⏎ Complete hone par ENTER dabayein (skip likhein agar baad mein karna hai): ").strip().lower()
+        for b_start in range(0, len(selected), batch_size):
+            batch = selected[b_start : b_start + batch_size]
+            print(f"\n🚀 Opening Batch ({b_start + 1}..{b_start + len(batch)} of {len(selected)}): {len(batch)} separate Chrome windows...")
+            opened_contexts = []
+            try:
+                for offset, portal in enumerate(batch):
+                    portal_session_dir = get_portal_session_dir(portal["id"], data_dir=data_dir)
+                    clean_chrome_profile_state(portal_session_dir)
+                    win_x = 40 + (offset * 55)
+                    win_y = 40 + (offset * 40)
+                    print(f"  🪟 Window #{offset + 1}: {portal['name']} ({portal_session_dir})")
+                    ctx = p.chromium.launch_persistent_context(
+                        user_data_dir=portal_session_dir,
+                        headless=False,
+                        channel="chrome",
+                        args=[
+                            "--disable-blink-features=AutomationControlled",
+                            "--no-sandbox",
+                            "--no-first-run",
+                            "--no-default-browser-check",
+                            "--disable-session-crashed-bubble",
+                            "--hide-crash-restore-bubble",
+                            "--disable-infobars",
+                            "--disable-dev-shm-usage",
+                            f"--window-position={win_x},{win_y}",
+                            "--window-size=1180,800",
+                        ],
+                        user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                    )
+                    opened_contexts.append((portal, ctx))
+                    page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                    try:
+                        page.goto(portal["url"], timeout=25000, wait_until="domcontentloaded")
+                        time.sleep(1.5)
+                        filled = prefill_public_signup_fields(page, user_data, resume_path)
+                        if filled:
+                            print(f"    ✍️ [{portal['name']}] Pre-filled: {', '.join(filled)}")
+                        else:
+                            print(f"    ℹ️ [{portal['name']}] Open in Window #{offset + 1} — ready for Google/OTP/Profile setup.")
+                    except Exception as e:
+                        print(f"    ⚠️ [{portal['name']}] Navigation note: {e}")
+
+                print("\n  👉 Har Chrome window mein sirf ussi website ki OTP / Password / CAPTCHA / Profile complete karein.")
+                ans = input("  ⏎ Is batch ke sabhi windows complete hone par ENTER dabayein (ya 'quit' likhein): ").strip().lower()
+                for portal, _ in opened_contexts:
                     saved_status[portal["id"]] = {
                         "name": portal["name"],
+                        "session_dir": get_portal_session_dir(portal["id"], data_dir=data_dir),
                         "status": "skipped" if ans == "skip" else "session_saved",
                         "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                     }
-                    with open(status_file, "w", encoding="utf-8") as f:
-                        json.dump(saved_status, f, indent=2)
-                except Exception as e:
-                    print(f"  ⚠️ Portal open error ({portal['name']}): {e}")
-                finally:
+                with open(status_file, "w", encoding="utf-8") as f:
+                    json.dump(saved_status, f, indent=2)
+                if ans == "quit":
+                    break
+            finally:
+                for _, ctx in opened_contexts:
                     try:
-                        if not page.is_closed():
-                            page.close()
+                        ctx.close()
                     except Exception:
                         pass
-        finally:
-            try:
-                ctx.close()
-            except Exception:
-                pass
 
-    print("\n✅ Portal profile session setup saved ->", status_file)
+    print("\n✅ Dedicated multi-window portal sessions saved ->", status_file)
 
 
 if __name__ == "__main__":
@@ -286,5 +295,11 @@ if __name__ == "__main__":
     if "--list" in args:
         list_portals()
     else:
-        filt = next((a for a in args if not a.startswith("-")), "")
-        run_interactive(portal_filter=filt)
+        batch_n = 5
+        for i, a in enumerate(args):
+            if a == "--batch" and i + 1 < len(args) and args[i + 1].isdigit():
+                batch_n = int(args[i + 1])
+            elif a.startswith("--batch=") and a.split("=", 1)[1].isdigit():
+                batch_n = int(a.split("=", 1)[1])
+        filt = next((a for a in args if not a.startswith("-") and not a.isdigit()), "")
+        run_interactive(portal_filter=filt, batch_size=batch_n)

@@ -3,18 +3,12 @@ import sys
 import time
 import glob
 from playwright.sync_api import sync_playwright
+from storage import clean_chrome_profile_state, get_portal_session_dir
 
 def main():
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    session_dir = os.path.join(script_dir, "data", "browser_session")
-    os.makedirs(session_dir, exist_ok=True)
-
-    # 1. Clean stale locks
-    for lock_file in glob.glob(os.path.join(session_dir, "Singleton*")):
-        try:
-            os.remove(lock_file)
-        except Exception:
-            pass
+    session_dir = get_portal_session_dir("naukri", os.path.join(script_dir, "data"))
+    clean_chrome_profile_state(session_dir)
 
     print("=" * 60)
     print("🔐 NAUKRI BROWSER LOGIN HELPER")
