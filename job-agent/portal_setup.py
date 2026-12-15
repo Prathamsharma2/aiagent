@@ -452,12 +452,40 @@ def auto_advance_portal_window(page, portal_id: str, user_data: dict, resume_pat
 
 def list_portals():
     print("=" * 72)
-    print(f"🌐 {len(FREE_JOB_PORTALS)} FREE JOB PORTALS SUPPORTED FOR ASSISTED PROFILE SETUP")
+    print(f"🌐 {len(FREE_JOB_PORTALS)} FREE JOB PORTALS — INDIVIDUAL LINKS & COMMANDS")
     print("=" * 72)
     for idx, portal in enumerate(FREE_JOB_PORTALS, 1):
-        print(f" {idx:2d}. {portal['name']:<30s} | {portal['focus']}")
-        print(f"     Signup: {portal['url']}")
+        print(f" {idx:2d}. {portal['name']:<30s} [{portal['id']}] | {portal['focus']}")
+        print(f"     Signup Link : {portal['url']}")
+        print(f"     Login Link  : {portal['login_url']}")
+        print(f"     Single Cmd  : python3 job-agent/portal_setup.py {portal['id']}")
     print("=" * 72)
+    print(" Custom URL Cmd  : python3 job-agent/portal_setup.py --url \"<ANY_JOB_SITE_URL>\"")
+    print("=" * 72)
+
+
+def _portal_entry_from_url(custom_url: str) -> dict:
+    """Builds a portal config entry for an arbitrary custom link passed via --url."""
+    from urllib.parse import urlparse
+    url = custom_url.strip()
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    host = (urlparse(url).netloc or "custom").lower().replace("www.", "")
+    # Match known portal if domain overlaps
+    for p in FREE_JOB_PORTALS:
+        p_host = (urlparse(p["url"]).netloc or "").lower().replace("www.", "")
+        if p_host and (p_host in host or host in p_host):
+            entry = dict(p)
+            entry["url"] = url
+            return entry
+    slug = re.sub(r"[^a-z0-9_]+", "_", host).strip("_") or "custom"
+    return {
+        "id": f"custom_{slug[:24]}",
+        "name": f"Custom ({host})",
+        "url": url,
+        "login_url": url,
+        "focus": "Custom portal URL",
+    }
 
 
 INJECT_CONTROL_BAR_JS = """(statusMsg) => {
@@ -557,7 +585,7 @@ def _open_portal_context(p, portal: dict, portal_session_dir: str, win_x: int, w
             )
 
 
-def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_batch_sec: int = 900):
+def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_batch_sec: int = 900, custom_url: str = ""):
     try:
         sys.stdout.reconfigure(line_buffering=True)
         sys.stderr.reconfigure(line_buffering=True)
@@ -583,7 +611,9 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_b
         resume_path = os.path.join(script_dir, "resume", "Pratham_Sharma_Resume_Improved.pdf")
 
     selected = FREE_JOB_PORTALS
-    if portal_filter:
+    if custom_url:
+        selected = [_portal_entry_from_url(custom_url)]
+    elif portal_filter:
         toks = [t.strip().lower() for t in portal_filter.split(",") if t.strip()]
         selected = [p for p in FREE_JOB_PORTALS if any(t in p["id"] or t in p["name"].lower() for t in toks)]
         if not selected:
@@ -658,13 +688,15 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_b
                             open_pages = [x for x in ctx.pages if not x.is_closed()]
                             if not open_pages:
                                 w["done"] = True
+                                was_auth = _looks_authenticated_redirect(w["init_url"], w.get("last_seen_url", ""))
+                                st = "session_saved" if was_auth else "closed_before_login"
                                 saved_status[portal["id"]] = {
                                     "name": portal["name"],
                                     "session_dir": w["session_dir"],
-                                    "status": "session_saved",
+                                    "status": st,
                                     "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                                 }
-                                print(f"  ✅ [{portal['name']}] Window closed — session saved!", flush=True)
+                                print(f"  {'✅' if was_auth else '⚠️'} [{portal['name']}] Window closed -> {st}", flush=True)
                                 continue
 
                             active_pg = open_pages[-1]
@@ -684,6 +716,7 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_b
                             except Exception:
                                 pass
                             cur_u = active_pg.url or ""
+                            w["last_seen_url"] = cur_u
                             auto_done = (time.time() - w["opened_at"] >= 10.0) and _looks_authenticated_redirect(w["init_url"], cur_u)
                             if flag in ("done", "skip") or auto_done:
                                 w["done"] = True
@@ -716,14 +749,37 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_b
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if "--list" in args:
+    if "--list" in args or "--links" in args:
         list_portals()
     else:
         batch_n = 5
+        custom_u = ""
+        portal_arg = ""
+        skip_next = False
+        positional = []
         for i, a in enumerate(args):
+            if skip_next:
+                skip_next = False
+                continue
             if a == "--batch" and i + 1 < len(args) and args[i + 1].isdigit():
                 batch_n = int(args[i + 1])
+                skip_next = True
             elif a.startswith("--batch=") and a.split("=", 1)[1].isdigit():
                 batch_n = int(a.split("=", 1)[1])
-        filt = next((a for a in args if not a.startswith("-") and not a.isdigit()), "")
-        run_interactive(portal_filter=filt, batch_size=batch_n)
+            elif a == "--url" and i + 1 < len(args):
+                custom_u = args[i + 1]
+                skip_next = True
+            elif a.startswith("--url="):
+                custom_u = a.split("=", 1)[1]
+            elif a == "--portal" and i + 1 < len(args):
+                portal_arg = args[i + 1]
+                skip_next = True
+            elif a.startswith("--portal="):
+                portal_arg = a.split("=", 1)[1]
+            elif not a.startswith("-") and not a.isdigit():
+                if a.startswith(("http://", "https://")) and not custom_u:
+                    custom_u = a
+                else:
+                    positional.append(a)
+        filt = portal_arg or (",".join(positional) if positional else "")
+        run_interactive(portal_filter=filt, batch_size=batch_n, custom_url=custom_u)
