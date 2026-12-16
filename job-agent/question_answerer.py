@@ -130,8 +130,8 @@ class QuestionAnswerer:
         CRITICAL: Never confuse 'Current CTC*' or 'Expected CTC*' textareas with open-ended questions!
         """
         short_factual_cues = [
-            "ctc", "salary", "compensation", "package", "remuneration", "stipend",
-            "financial expectation", "financial expectations", "monthly gross",
+            "ctc", "ectc", "cctc", "salary", "compensation", "package", "remuneration", "stipend",
+            "financial expectation", "financial expectations", "monthly gross", "in lpa", "in lakhs",
             "notice period", "notice", "phone", "mobile", "email", "linkedin",
             "github", "portfolio", "website", "postal", "zip", "pin code",
             "cgpa", "gpa", "percentage", "graduation year", "university", "college",
@@ -224,20 +224,36 @@ class QuestionAnswerer:
         if is_generic_name:
             return user_data.get("name", "Pratham Sharma")
 
-        # 3. Salary / CTC / Compensation / Financial Expectations (CRITICAL: Check BEFORE cover letter / open-ended!)
+        # 3. Salary / CTC / ECTC / Compensation / Financial Expectations (CRITICAL: Check BEFORE cover letter / open-ended!)
         if any(w in q for w in [
-            "salary", "ctc", "lpa", "package", "compensation", "remuneration", "pay", "stipend",
+            "salary", "ctc", "ectc", "cctc", "lpa", "package", "compensation", "remuneration", "pay", "stipend",
             "earnings", "financial expectation", "financial expectations", "monthly gross"
         ]):
-            is_current = any(w in q for w in ["current", "present", "existing", "drawn", "fixed", "last", "previous"])
+            has_expected_cue = any(w in q for w in ["expected", "expectation", "ectc", "desired", "asking", "target"])
+            is_current = any(w in q for w in ["current", "present", "existing", "drawn", "fixed", "last", "previous", "cctc"])
             is_lpa = any(w in q for w in ["lpa", "lakh", "lac", "lakhs", "lacs"])
             is_monthly = any(w in q for w in ["monthly", "per month", "p.m", "/month"])
-            if is_current:
+            is_min = any(w in q for w in ["minimum", "min ", "min.", "starting", "lower"])
+            is_max = any(w in q for w in ["maximum", "max ", "max.", "upper", "upto", "up to"])
+            is_range = (not is_num) and any(w in q for w in ["range", "band", "bracket", "from - to", "min - max", "min-max"])
+            if is_current and has_expected_cue and not is_num:
+                cur_val = user_data.get("current_salary", "0")
+                rng_lpa = user_data.get("expected_salary_range_lpa", "10-15")
+                return f"Current: {cur_val} | Expected: {rng_lpa} LPA"
+            if is_current and not has_expected_cue:
                 return user_data.get("current_salary", "0")
+            if is_monthly:
+                return user_data.get("expected_salary_monthly", "100000")
+            if is_range:
+                if is_lpa:
+                    return f"{user_data.get('expected_salary_range_lpa', '10-15')} LPA"
+                return f"{user_data.get('expected_salary_min', '1000000')}-{user_data.get('expected_salary_max', '1500000')}"
+            if is_min:
+                return user_data.get("expected_salary_min_lpa", "10") if is_lpa else user_data.get("expected_salary_min", "1000000")
+            if is_max:
+                return user_data.get("expected_salary_max_lpa", "15") if is_lpa else user_data.get("expected_salary_max", "1500000")
             if is_lpa:
                 return user_data.get("expected_salary_lpa", "12")
-            if is_monthly:
-                return "100000"
             return user_data.get("expected_salary", "1200000")
 
         # 4. Combined multi-part Education summary OR Graduation Years / Employer Join Year!
@@ -771,16 +787,25 @@ class QuestionAnswerer:
                     if kw in o:
                         return i
 
-        # 7. Current vs Expected Salary / CTC dropdowns
-        if any(w in q for w in ["salary", "ctc", "compensation", "remuneration", "package"]):
-            is_current = any(w in q for w in ["current", "present", "existing", "drawn", "fixed"])
+        # 7. Current vs Expected Salary / CTC dropdowns (10 to 15 LPA ECTC)
+        if any(w in q for w in ["salary", "ctc", "ectc", "cctc", "compensation", "remuneration", "package", "lpa", "lakh"]):
+            has_expected_cue = any(w in q for w in ["expected", "expectation", "ectc", "desired", "asking", "target"])
+            is_current = any(w in q for w in ["current", "present", "existing", "drawn", "fixed", "cctc"]) and not has_expected_cue
             if is_current:
                 for kw in ["0 lpa", "0 lac", "0-", "0 -", "< 3", "<3", "less than 3", "fresher", "0"]:
                     for i, o in enumerate(opts_lower):
                         if kw in o and not _is_placeholder(o):
                             return i
             else:
-                for kw in ["12", "10-15", "10 - 15", "10-12", "12-15", "12 lpa", "1200000"]:
+                for kw in [
+                    "10-15", "10 - 15", "10 to 15", "10l - 15l", "10l-15l", "10 - 15 l", "10-15 l",
+                    "10,00,000 - 15,00,000", "1000000 - 1500000", "1000000-1500000",
+                    "12-15", "12 - 15", "12 to 15", "10-12", "10 - 12", "10 to 12",
+                    "12 lpa", "12 lakh", "12l", "1200000", "12,00,000", "12",
+                    "10 lpa", "10 lakh", "10l", "1000000", "10,00,000",
+                    "15 lpa", "15 lakh", "15l", "1500000", "15,00,000",
+                    "10", "15"
+                ]:
                     for i, o in enumerate(opts_lower):
                         if kw in o and not _is_placeholder(o):
                             return i

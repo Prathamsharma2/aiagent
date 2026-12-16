@@ -48,7 +48,12 @@
   "compensation": {
     "current_ctc_annual": "0",
     "expected_ctc_annual": "1200000",
+    "expected_ctc_min_annual": "1000000",
+    "expected_ctc_max_annual": "1500000",
     "expected_ctc_lpa": "12",
+    "expected_ctc_min_lpa": "10",
+    "expected_ctc_max_lpa": "15",
+    "expected_ctc_range_lpa": "10-15",
     "expected_ctc_monthly": "100000",
     "notice_period_days": "15"
   },

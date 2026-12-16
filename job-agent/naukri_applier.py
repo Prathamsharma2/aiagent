@@ -480,15 +480,24 @@ class NaukriApplier:
                         # Smart format variation if Naukri chatbot previously marked answer invalid
                         if is_invalid_retry and last_answers:
                             prev = last_answers[-1]
-                            if any(w in full_q.lower() for w in ["salary", "ctc", "lakh", "lpa"]):
-                                if prev == "0":
+                            q_low = full_q.lower()
+                            if any(w in q_low for w in ["salary", "ctc", "ectc", "lakh", "lpa"]):
+                                is_exp = any(w in q_low for w in ["expected", "expectation", "ectc"]) and "current" not in q_low
+                                if is_exp:
+                                    exp_lpa = user_data.get("expected_salary_lpa", "12")
+                                    if prev == user_data.get("expected_salary", "1200000"):
+                                        ans = f"{exp_lpa} lakhs" if "lakh" in hint else exp_lpa
+                                    elif prev == exp_lpa:
+                                        ans = f"{exp_lpa} lakhs"
+                                elif prev == "0":
                                     ans = "0 lakhs" if "lakh" in hint else "0.0"
                                 elif prev in ("0 lakhs", "0.0"):
                                     ans = "NA"
                             elif "for example:" in hint and prev == ans:
-                                # Match example hint format (e.g. "For example: 7 lakhs" -> "0 lakhs")
+                                # Match example hint format (e.g. "For example: 7 lakhs" -> "12 lakhs" / "0 lakhs")
                                 if "lakh" in hint:
-                                    ans = "0 lakhs"
+                                    is_exp = any(w in q_low for w in ["expected", "expectation", "ectc"]) and "current" not in q_low
+                                    ans = f"{user_data.get('expected_salary_lpa', '12')} lakhs" if is_exp else "0 lakhs"
                                 elif "year" in hint:
                                     ans = "1 year"
                                 elif "day" in hint:

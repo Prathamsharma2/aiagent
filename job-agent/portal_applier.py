@@ -192,10 +192,13 @@ def _fill_apply_modal(page, user_data: dict, resume_path: str, job_title: str, c
             elif "city" in meta or "location" in meta:
                 inp.fill("Kurukshetra, Haryana")
             else:
-                ans = QuestionAnswerer.answer_question(
+                is_num = (inp.get_attribute("type") or "").lower() == "number"
+                ans = QuestionAnswerer.answer_text_or_textarea(
                     meta or job_title,
+                    user_data,
                     job_context=qa_ctx,
-                    user_data=user_data,
+                    is_num=is_num,
+                    platform=(qa_ctx or {}).get("platform", "Portal"),
                 )
                 if ans:
                     inp.fill(str(ans)[:120])

@@ -69,7 +69,12 @@ def get_user_data_dict(cover_letter: str = "", resume_path: str = "") -> dict:
         "experience_years": exp.get("numeric_years", "1"),
         "current_salary": comp.get("current_ctc_annual", "0"),
         "expected_salary": comp.get("expected_ctc_annual", "1200000"),
+        "expected_salary_min": comp.get("expected_ctc_min_annual", "1000000"),
+        "expected_salary_max": comp.get("expected_ctc_max_annual", "1500000"),
         "expected_salary_lpa": comp.get("expected_ctc_lpa", "12"),
+        "expected_salary_min_lpa": comp.get("expected_ctc_min_lpa", "10"),
+        "expected_salary_max_lpa": comp.get("expected_ctc_max_lpa", "15"),
+        "expected_salary_range_lpa": comp.get("expected_ctc_range_lpa", "10-15"),
         "expected_salary_monthly": comp.get("expected_ctc_monthly", "100000"),
         "notice_period": comp.get("notice_period_days", "15"),
         "notice_period_days": comp.get("notice_period_days", "15"),
@@ -97,7 +102,7 @@ def format_resume_facts() -> str:
         f"Projects: {proj_lines}\n"
         f"Certifications: {certs}\n"
         f"Verified Skills: {', '.join(known_skills)}\n"
-        f"Compensation & Logistics: Current CTC = {comp['current_ctc_annual']} | Expected CTC = {comp['expected_ctc_annual']} annual ({comp['expected_ctc_lpa']} LPA, {comp['expected_ctc_monthly']} monthly) | Notice Period = {comp['notice_period_days']} days | Authorized in India = Yes | Authorized in US/UK/EU/Canada = No | Requires Sponsorship = No."
+        f"Compensation & Logistics: Current CTC = {comp['current_ctc_annual']} | Expected CTC = {comp.get('expected_ctc_range_lpa', '10-15')} LPA ({comp['expected_ctc_annual']} annual midpoint, {comp['expected_ctc_monthly']} monthly) | Notice Period = {comp['notice_period_days']} days | Authorized in India = Yes | Authorized in US/UK/EU/Canada = No | Requires Sponsorship = No."
     )
 
 

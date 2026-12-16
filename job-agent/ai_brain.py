@@ -140,7 +140,7 @@ class LocalAIBrain:
         prompt = (
             f"Pick the single most accurate option index (0 to {len(options[:20])-1}) for candidate Pratham Sharma.\n"
             f"Facts: Male (Mr.), Kurukshetra Haryana India (+91-7988105180), Chitkara B.E. CS 2026 (8.5 GPA), "
-            f"6 months experience (1 yr if integer required), Current CTC 0, Expected 12 LPA, Notice 15 days, "
+            f"6 months experience (1 yr if integer required), Current CTC 0, Expected 10-15 LPA (12 LPA / 1200000), Notice 15 days, "
             f"Not US/UK/EU/Canada work-authorized, India work-authorized Yes, Not a veteran, No disability/felony/relatives.\n"
             f"Role: {job_title} at {company_name}\n"
             f"Question: {question_text}\n"
