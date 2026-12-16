@@ -724,7 +724,7 @@ def _merge_save_status(status_file: str, portal_id: str, entry: dict):
         json.dump(data, f, indent=2)
 
 
-def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_batch_sec: int = 900, custom_url: str = "", status_file_override: str = ""):
+def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_batch_sec: int = 3600, custom_url: str = "", status_file_override: str = ""):
     try:
         sys.stdout.reconfigure(line_buffering=True)
         sys.stderr.reconfigure(line_buffering=True)
@@ -815,8 +815,8 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_b
                         "done": False,
                     })
 
-                print("\n  👉 Bot continuously fills fields & clicks buttons! Aapko sirf OTP / Password / Google Sign-In complete karna hai:")
-                print("     • Complete hote hi auto-save hoga, YA window mein bottom-right '✅ Done (Save)' dabao.")
+                print("\n  👉 Initial auto-fill ho chuka hai — ab bot kisi field/button ko nahi chhedega. Aap aaram se OTP / Password / Google login karein:")
+                print("     • Login complete hone par window band karein YA bottom-right '✅ Done (Save)' dabayein (skip karne ke liye '⏭️ Skip').")
                 batch_start_ts = time.time()
                 while any(not w["done"] for w in window_entries) and (time.time() - batch_start_ts < max_wait_per_batch_sec):
                     for w in window_entries:
@@ -840,13 +840,9 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_b
                                 continue
 
                             active_pg = open_pages[-1]
-                            acted = auto_advance_portal_window(active_pg, portal["id"], user_data, resume_path, w["wstate"], portal_password=portal_password)
-                            if acted:
-                                print(f"    🤖 [{portal['name']}] Step update: {', '.join(acted)}", flush=True)
-
-                            bar_msg = _detect_pending_user_blocker(active_pg)
+                            # Pure passive observer: only ensure the Save/Skip bar is visible, NEVER steal focus or click/fill while user logs in!
                             try:
-                                active_pg.evaluate(INJECT_CONTROL_BAR_JS, bar_msg)
+                                active_pg.evaluate(INJECT_CONTROL_BAR_JS, "👉 Login complete karke '✅ Done (Save)' dabao")
                             except Exception:
                                 pass
 
