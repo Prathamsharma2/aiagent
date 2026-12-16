@@ -1,6 +1,8 @@
 import os
 import signal
+import subprocess
 import sys
+import threading
 import time
 import glob
 from playwright.sync_api import sync_playwright
@@ -61,6 +63,90 @@ def _sigterm_handler(_signum, _frame):
     raise KeyboardInterrupt()
 
 
+def _run_parallel_platforms(targets, track="all", start_external_only=False):
+    """Launches every platform in its own isolated subprocess & dedicated Chrome window simultaneously."""
+    script_path = os.path.abspath(__file__)
+    print("\n" + "=" * 66)
+    print(f"🚀 PARALLEL MULTI-WINDOW LAUNCH ({len(targets)} platforms at once!)")
+    print("   🪟 Each platform opens in its own dedicated Chrome window simultaneously.")
+    print("=" * 66, flush=True)
+
+    extra_args = ["--quick-login"]
+    if track in ("ds", "webd"):
+        extra_args.append(track)
+    if start_external_only:
+        extra_args.append("external")
+
+    procs = []
+    threads = []
+    print_lock = threading.Lock()
+
+    def _stream(name, proc):
+        tag = name.upper()
+        try:
+            for line in iter(proc.stdout.readline, ""):
+                txt = line.rstrip("\r\n")
+                if txt:
+                    with print_lock:
+                        print(f"[{tag}] {txt}", flush=True)
+        except Exception:
+            pass
+
+    try:
+        for i, tgt in enumerate(targets):
+            if i > 0:
+                time.sleep(1.5)  # Stagger Chrome launches cleanly to avoid disk/CPU spikes
+            cmd = [sys.executable, "-u", script_path, tgt] + extra_args
+            p = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            procs.append((tgt, p))
+            t = threading.Thread(target=_stream, args=(tgt, p), daemon=True)
+            t.start()
+            threads.append(t)
+            with print_lock:
+                print(f"🪟 Started dedicated window worker: {tgt.upper()} (PID {p.pid})", flush=True)
+
+        for tgt, p in procs:
+            rc = p.wait()
+            with print_lock:
+                print(f"🏁 Worker finished: {tgt.upper()} (exit={rc})", flush=True)
+        for t in threads:
+            t.join(timeout=2)
+    except (KeyboardInterrupt, SystemExit):
+        print("\n🛑 Stopping all parallel platform windows...", flush=True)
+        for _, p in procs:
+            try:
+                if p.poll() is None:
+                    p.terminate()
+            except Exception:
+                pass
+        for _, p in procs:
+            try:
+                p.wait(timeout=5)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+    finally:
+        for _, p in procs:
+            if p.poll() is None:
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
+
+    print("\n" + "=" * 66)
+    print("🏁 ALL PARALLEL PLATFORM WORKERS FINISHED")
+    print("=" * 66)
+    JobDatabase().print_analytics_report()
+
+
 def run_agent():
     try:
         signal.signal(signal.SIGTERM, _sigterm_handler)
@@ -75,26 +161,32 @@ def run_agent():
     print(f"📅 Active Date: {daily['active_date']} | Phase: {daily['current_phase']} | Easy Today: {daily['easy_applied_today']} | Ext Today: {daily['external_applied_today']} | Outreach Today: {daily['outreach_sent_today']}")
     print("=" * 60)
 
-    # 1. Determine platform, track, and optional external-only start
+    # 1. Determine platform, track, and optional flags
     platform = "all"
     track = "all"  # 'ds', 'webd', or 'all'
     start_external_only = False
+    quick_login = False
+    sequential_mode = False
     if len(sys.argv) > 1:
         for arg in sys.argv[1:]:
             a = arg.lower().replace("--", "").replace("platform=", "").replace("track=", "")
-            if a in ("linkedin", "naukri", "wwr", "portals", "hirist", "foundit", "cutshort", "yc_waas", "wellfound", "internshala", "all", "both"):
+            if a in ("linkedin", "naukri", "wwr", "portals", "hirist", "foundit", "cutshort", "yc_waas", "wellfound", "internshala", "all", "parallel", "both"):
                 platform = a
             elif a in ("ds", "datascience", "data", "webd", "web"):
                 track = "ds" if a in ("ds", "datascience", "data") else "webd"
             elif a in ("external", "external_only", "ext"):
                 start_external_only = True
+            elif a in ("quick-login", "quick_login"):
+                quick_login = True
+            elif a in ("sequential", "seq"):
+                sequential_mode = True
     else:
         print("\nChoose platform to hunt on:")
         print("  1) LinkedIn (Easy Apply)")
         print("  2) Naukri (India 0-1 Yr Apply)")
         print("  3) We Work Remotely (WWR)")
         print("  4) Logged-In Job Portals (Hirist, Foundit, Cutshort, YC, Wellfound, Internshala)")
-        print("  5) All Platforms Together (Default)")
+        print("  5) All Platforms Together in Parallel Windows (Default)")
         try:
             choice = input("\nEnter choice [1-5] (default: 5): ").strip()
             if choice == "1":
@@ -109,6 +201,25 @@ def run_agent():
                 platform = "all"
         except (KeyboardInterrupt, EOFError):
             platform = "all"
+
+    if not sequential_mode:
+        if platform in ("all", "parallel"):
+            _run_parallel_platforms(
+                ["linkedin", "naukri", "wwr", "hirist", "foundit", "cutshort", "yc_waas", "wellfound", "internshala"],
+                track=track,
+                start_external_only=start_external_only,
+            )
+            return
+        if platform == "both":
+            _run_parallel_platforms(["linkedin", "naukri"], track=track, start_external_only=start_external_only)
+            return
+        if platform == "portals":
+            _run_parallel_platforms(
+                ["hirist", "foundit", "cutshort", "yc_waas", "wellfound", "internshala"],
+                track=track,
+                start_external_only=start_external_only,
+            )
+            return
 
     print(f"\n🚀 Selected Platform Mode: {platform.upper()} | Track: {track.upper()}")
     print("📍 Home Base: Kurukshetra, Haryana (136118) | Search Order: Haryana → Chandigarh → Gurugram → India")
@@ -191,10 +302,13 @@ def run_agent():
         lock_single_resume = (track != "all") or (os.path.basename(default_resume).lower() in ("myresume_updated_dates.pdf", "datascienceresume_all_projects_github_links.pdf", "myresume.pdf"))
         applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=lock_single_resume, allow_external=True)
         naukri = NaukriApplier(headless=False)
+        naukri_ready = False
         try:
             applier.start_session()
-            naukri.start_session()
-            naukri.ensure_login()
+            naukri.start_session(playwright=applier.playwright)
+            naukri_ready = naukri.ensure_login(wait_seconds=12)
+            if not naukri_ready:
+                print("⏭️ [Naukri] Session not logged in yet — skipping Naukri turns this run so LinkedIn & Portals run smoothly.")
 
             # Phase 1 in Combined Mode: Strictly Easy Apply on LinkedIn (+ Naukri alongside) UNTIL Easy Apply limit is reached
             target_roles = all_target_roles[:10]
@@ -238,20 +352,21 @@ def run_agent():
                                 print(f"❌ Error in LinkedIn Easy Apply turn for {role}: {e}")
 
                             # Turn B: Naukri Tab (up to 3 jobs for this role)
-                            try:
-                                nk_jobs = searcher._build_naukri_jobs(role, location=nk_loc, experience=0)
-                                if nk_jobs:
-                                    print(f"\n🇮🇳 [Tab 2 - Naukri ({nk_loc})] Hunting '{role}'...")
-                                    added = naukri.apply_all_on_search_page(
-                                        search_url=nk_jobs[0]["url"],
-                                        user_data=user_data,
-                                        max_apply_per_page=3
-                                    )
-                                    naukri_applied += added
-                                    total_applied += added
-                                    print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
-                            except Exception as e:
-                                print(f"❌ Error in Naukri turn for {role}: {e}")
+                            if naukri_ready:
+                                try:
+                                    nk_jobs = searcher._build_naukri_jobs(role, location=nk_loc, experience=0)
+                                    if nk_jobs:
+                                        print(f"\n🇮🇳 [Tab 2 - Naukri ({nk_loc})] Hunting '{role}'...")
+                                        added = naukri.apply_all_on_search_page(
+                                            search_url=nk_jobs[0]["url"],
+                                            user_data=user_data,
+                                            max_apply_per_page=3
+                                        )
+                                        naukri_applied += added
+                                        total_applied += added
+                                        print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
+                                except Exception as e:
+                                    print(f"❌ Error in Naukri turn for {role}: {e}")
 
             # Phase 2 in Combined Mode: ONLY runs AFTER LinkedIn Easy Apply limit is actually reached (or --external)!
             if (applier.easy_apply_limit_reached or start_external_only) and not applier.security_triggered:
@@ -278,29 +393,30 @@ def run_agent():
                                 total_applied += added_ext
                                 print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
                             # Also hunt Naukri alongside Phase 2 Normal LinkedIn jobs
-                            try:
-                                nk_jobs = searcher._build_naukri_jobs(role, location=nk_loc, experience=0)
-                                if nk_jobs:
-                                    print(f"\n🇮🇳 [Tab 2 - Naukri ({nk_loc})] Hunting '{role}'...")
-                                    added_nk = naukri.apply_all_on_search_page(
-                                        search_url=nk_jobs[0]["url"],
-                                        user_data=user_data,
-                                        max_apply_per_page=3,
-                                    )
-                                    naukri_applied += added_nk
-                                    total_applied += added_nk
-                                    print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
-                            except Exception as ne:
-                                print(f"❌ Error in Naukri turn for {role}: {ne}")
+                            if naukri_ready:
+                                try:
+                                    nk_jobs = searcher._build_naukri_jobs(role, location=nk_loc, experience=0)
+                                    if nk_jobs:
+                                        print(f"\n🇮🇳 [Tab 2 - Naukri ({nk_loc})] Hunting '{role}'...")
+                                        added_nk = naukri.apply_all_on_search_page(
+                                            search_url=nk_jobs[0]["url"],
+                                            user_data=user_data,
+                                            max_apply_per_page=3,
+                                        )
+                                        naukri_applied += added_nk
+                                        total_applied += added_nk
+                                        print(f"📊 Progress -> LinkedIn: {li_applied} | Naukri: {naukri_applied} | Total: {total_applied}")
+                                except Exception as ne:
+                                    print(f"❌ Error in Naukri turn for {role}: {ne}")
                         except Exception as e:
                             print(f"❌ Error in LinkedIn External turn for {role}: {e}")
         finally:
             try:
-                applier.stop_session()
+                naukri.stop_session()
             except Exception:
                 pass
             try:
-                naukri.stop_session()
+                applier.stop_session()
             except Exception:
                 pass
 
@@ -418,18 +534,22 @@ def run_agent():
         naukri = NaukriApplier(headless=False)
         naukri_queries = searcher.search_jobs_for_roles(all_target_roles[:5], location=searcher.PRIORITY_NAUKRI_LOCATIONS, platform="naukri")
         try:
-            for n_job in naukri_queries:
-                try:
-                    print(f"\n⚡ [Naukri] Hunting: {n_job['title']}...")
-                    new_applied = naukri.apply_all_on_search_page(
-                        search_url=n_job['url'],
-                        user_data=user_data,
-                        max_apply_per_page=10
-                    )
-                    naukri_applied += new_applied
-                    total_applied += new_applied
-                except Exception as e:
-                    print(f"❌ Error in Naukri role loop: {e}")
+            naukri.start_session()
+            if naukri.ensure_login(wait_seconds=12 if quick_login else 300):
+                for n_job in naukri_queries:
+                    try:
+                        print(f"\n⚡ [Naukri] Hunting: {n_job['title']}...")
+                        new_applied = naukri.apply_all_on_search_page(
+                            search_url=n_job['url'],
+                            user_data=user_data,
+                            max_apply_per_page=10
+                        )
+                        naukri_applied += new_applied
+                        total_applied += new_applied
+                    except Exception as e:
+                        print(f"❌ Error in Naukri role loop: {e}")
+            else:
+                print("⏭️ [Naukri] Session login required — skipping Naukri run cleanly.")
         finally:
             naukri.stop_session()
 

@@ -49,15 +49,16 @@ class NaukriApplier:
         except Exception:
             pass
 
-    def start_session(self):
+    def start_session(self, playwright=None):
         if self.browser is not None:
             return
         self.owns_session = True
+        self.owns_playwright = (playwright is None)
 
         clean_chrome_profile_state(self.session_dir)
 
         print("🚀 [Naukri] Launching dedicated Naukri Chrome window...")
-        self.playwright = sync_playwright().start()
+        self.playwright = playwright if playwright is not None else sync_playwright().start()
         self.browser = self.playwright.chromium.launch_persistent_context(
             user_data_dir=self.session_dir,
             headless=self.headless,
@@ -65,6 +66,10 @@ class NaukriApplier:
             args=[
                 "--disable-blink-features=AutomationControlled",
                 "--no-sandbox",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--password-store=basic",
+                "--use-mock-keychain",
                 "--disable-infobars",
                 "--disable-dev-shm-usage",
                 "--window-size=1280,800"
@@ -84,7 +89,7 @@ class NaukriApplier:
             except Exception:
                 pass
             self.browser = None
-        if self.playwright:
+        if getattr(self, "owns_playwright", True) and self.playwright:
             try:
                 self.playwright.stop()
             except Exception:
@@ -92,7 +97,7 @@ class NaukriApplier:
             self.playwright = None
         print("🛑 [Naukri] Browser session closed.")
 
-    def ensure_login(self):
+    def ensure_login(self, wait_seconds: int = 300):
         """
         Verify if the user is logged into Naukri; if not, open login page and wait for login.
         """
@@ -125,7 +130,8 @@ class NaukriApplier:
             except Exception:
                 pass
 
-            for _ in range(150):
+            polls = max(0, int(wait_seconds) // 2)
+            for _ in range(polls):
                 time.sleep(2)
                 try:
                     c_url = self.page.url.lower()

@@ -1,6 +1,7 @@
 import glob
 import json
 import os
+import re
 import signal
 import sqlite3
 import subprocess
@@ -45,7 +46,8 @@ def _stop_profile_browsers(abs_session_dir: str):
                 stderr=subprocess.DEVNULL,
                 text=True,
             ).strip()
-            if cmd and ("Chrome" in cmd or "Chromium" in cmd):
+            exact_flag = re.search(rf"--user-data-dir={re.escape(abs_session_dir)}(?:\s|$)", cmd)
+            if cmd and ("Chrome" in cmd or "Chromium" in cmd) and exact_flag:
                 verified_pids.append(pid)
                 os.kill(pid, signal.SIGTERM)
         except Exception:
@@ -163,7 +165,13 @@ class JobDatabase:
         self._migrate_legacy_json()
 
     def _connect(self):
-        return sqlite3.connect(self.db_path, timeout=10)
+        conn = sqlite3.connect(self.db_path, timeout=30)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA busy_timeout=30000;")
+        except Exception:
+            pass
+        return conn
 
     def _init_schema(self):
         with self._connect() as conn:
