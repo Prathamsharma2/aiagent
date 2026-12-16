@@ -455,7 +455,7 @@ def recommend_resume(
     if lock_resume and default_resume:
         base_name = os.path.basename(default_resume)
         base_low = base_name.lower()
-        track = f"Master Resume ({base_name})" if base_low in ("datascienceresume_all_projects_github_links.pdf", "myresume.pdf") else "WebD / SWE (Locked)"
+        track = f"Master Resume ({base_name})" if base_low in ("myresume_updated_dates.pdf", "datascienceresume_all_projects_github_links.pdf", "myresume.pdf") else "WebD / SWE (Locked)"
         path = default_resume
     elif resume_router is not None:
         path, r_type = resume_router.get_resume_for_job(job_title, job_desc)

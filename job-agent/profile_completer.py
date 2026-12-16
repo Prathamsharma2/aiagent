@@ -16,6 +16,7 @@ REPORT_FILE = os.path.join(DATA_DIR, "profile_completion_report.json")
 
 def get_master_resume_path() -> str:
     for name in (
+        "MYRESUME_Updated_Dates.pdf",
         "DATASCIENCERESUME_All_Projects_GitHub_Links.pdf",
         "MYRESUME.pdf",
         "Pratham_Sharma_Resume_Improved.pdf",
