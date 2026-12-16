@@ -2081,7 +2081,7 @@ class JobApplier:
             target_stem = os.path.splitext(target_name)[0]
             if target_name in info_low or target_stem in info_low:
                 return True
-            if "myresume" in target_stem or "improved" in target_stem:
+            if "all_projects_github_links" in target_stem or "myresume" in target_stem or "improved" in target_stem:
                 return False
             if is_webd:
                 return "web" in info_low

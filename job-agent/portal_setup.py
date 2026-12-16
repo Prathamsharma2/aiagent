@@ -746,9 +746,12 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_b
 
     user_data = get_user_data_dict()
     portal_password = _load_portal_password(data_dir)
-    resume_path = os.path.join(script_dir, "resume", "MYRESUME.pdf")
-    if not os.path.exists(resume_path):
-        resume_path = os.path.join(script_dir, "resume", "Pratham_Sharma_Resume_Improved.pdf")
+    resume_candidates = [
+        os.path.join(script_dir, "resume", "DATASCIENCERESUME_All_Projects_GitHub_Links.pdf"),
+        os.path.join(script_dir, "resume", "MYRESUME.pdf"),
+        os.path.join(script_dir, "resume", "Pratham_Sharma_Resume_Improved.pdf"),
+    ]
+    resume_path = next((p for p in resume_candidates if os.path.exists(p)), resume_candidates[0])
 
     selected = FREE_JOB_PORTALS
     if custom_url:

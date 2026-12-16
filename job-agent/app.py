@@ -109,15 +109,20 @@ def run_agent():
     print(f"\n🚀 Selected Platform Mode: {platform.upper()} | Track: {track.upper()}")
     print("📍 Home Base: Kurukshetra, Haryana (136118) | Search Order: Haryana → Chandigarh → Gurugram → India")
 
-    # 2. Locate Resume (MYRESUME.pdf is universal master resume when present)
+    # 2. Locate Resume (DATASCIENCERESUME_All_Projects_GitHub_Links.pdf is active master + DS resume)
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    primary_resume = os.path.join(script_dir, "resume/MYRESUME.pdf")
+    primary_candidates = [
+        os.path.join(script_dir, "resume/DATASCIENCERESUME_All_Projects_GitHub_Links.pdf"),
+        os.path.join(script_dir, "resume/MYRESUME.pdf"),
+    ]
+    primary_resume = next((p for p in primary_candidates if os.path.exists(p)), primary_candidates[0])
     webd_candidates = [
         os.path.join(script_dir, "resume/WebDresume_Improved.pdf"),
         os.path.join(script_dir, "resume/WebDresume.pdf"),
     ]
     webd_resume = next((p for p in webd_candidates if os.path.exists(p)), webd_candidates[-1])
     ds_candidates = [
+        os.path.join(script_dir, "resume/DATASCIENCERESUME_All_Projects_GitHub_Links.pdf"),
         os.path.join(script_dir, "resume/Pratham_Sharma_Resume_Improved.pdf"),
         os.path.join(script_dir, "resume/Pratham_Sharma_Resume_Gaps_Reduced.pdf"),
         os.path.join(script_dir, "resume/Pratham_Sharma_Resume_Final_Dated.pdf"),
@@ -125,10 +130,12 @@ def run_agent():
     ]
     ds_resume = next((p for p in ds_candidates if os.path.exists(p)), ds_candidates[-1])
 
-    if os.path.exists(primary_resume):
+    if track == "ds" and os.path.exists(ds_resume):
+        default_resume = ds_resume
+    elif track == "webd" and os.path.exists(primary_resume):
         default_resume = primary_resume
-    elif track == "webd" and os.path.exists(webd_resume):
-        default_resume = webd_resume
+    elif os.path.exists(primary_resume):
+        default_resume = primary_resume
     else:
         default_resume = ds_resume if os.path.exists(ds_resume) else webd_resume
 
@@ -174,7 +181,7 @@ def run_agent():
         print("🪟 RUNNING EACH PLATFORM IN ITS OWN DEDICATED CHROME WINDOW")
         print("   • Window 1: LinkedIn only | Window 2: Naukri only | Window 3: WWR only")
         print("=" * 60)
-        lock_single_resume = (track != "all") or (os.path.basename(default_resume).lower() == "myresume.pdf")
+        lock_single_resume = (track != "all") or (os.path.basename(default_resume).lower() in ("datascienceresume_all_projects_github_links.pdf", "myresume.pdf"))
         applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=lock_single_resume, allow_external=True)
         naukri = NaukriApplier(headless=False)
         try:
@@ -297,7 +304,7 @@ def run_agent():
         print("\n" + "=" * 50)
         print("💼 STARTING LINKEDIN HUNT (Easy Apply first -> Auto External ATS)")
         print("=" * 50)
-        lock_single_resume = (track != "all") or (os.path.basename(default_resume).lower() == "myresume.pdf")
+        lock_single_resume = (track != "all") or (os.path.basename(default_resume).lower() in ("datascienceresume_all_projects_github_links.pdf", "myresume.pdf"))
         applier = JobApplier(use_tor=False, cover_letter_gen=cl_gen, lock_resume=lock_single_resume, allow_external=True)
         linkedin_easy = searcher.search_jobs_for_roles(all_target_roles[:10], location=searcher.PRIORITY_LINKEDIN_LOCATIONS, count_per_role=50, platform="linkedin", easy_apply_only=True)
         linkedin_ext_p1 = searcher.search_jobs_for_roles(all_target_roles[:10], location=searcher.PRIORITY_LINKEDIN_LOCATIONS, count_per_role=25, platform="linkedin", easy_apply_only=False)

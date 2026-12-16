@@ -10,28 +10,32 @@ class ResumeRouter:
             script_dir = os.path.dirname(os.path.abspath(__file__))
             resume_dir = os.path.join(script_dir, "resume")
         self.resume_dir = resume_dir
-        primary_candidate = os.path.join(resume_dir, "MYRESUME.pdf")
-        self.primary_resume = primary_candidate if os.path.exists(primary_candidate) else None
+        primary_candidates = [
+            os.path.join(resume_dir, "DATASCIENCERESUME_All_Projects_GitHub_Links.pdf"),
+            os.path.join(resume_dir, "MYRESUME.pdf"),
+        ]
+        self.primary_resume = next((p for p in primary_candidates if os.path.exists(p)), None)
         webd_candidates = [
             os.path.join(resume_dir, "WebDresume_Improved.pdf"),
             os.path.join(resume_dir, "WebDresume.pdf"),
         ]
         self.webd_resume = self.primary_resume or next((p for p in webd_candidates if os.path.exists(p)), webd_candidates[-1])
         ds_candidates = [
+            os.path.join(resume_dir, "DATASCIENCERESUME_All_Projects_GitHub_Links.pdf"),
             os.path.join(resume_dir, "Pratham_Sharma_Resume_Improved.pdf"),
             os.path.join(resume_dir, "Pratham_Sharma_Resume_Gaps_Reduced.pdf"),
             os.path.join(resume_dir, "Pratham_Sharma_Resume_Final_Dated.pdf"),
             os.path.join(resume_dir, "Datascienceresume.pdf"),
         ]
-        self.ds_resume = self.primary_resume or next((p for p in ds_candidates if os.path.exists(p)), ds_candidates[-1])
+        self.ds_resume = next((p for p in ds_candidates if os.path.exists(p)), ds_candidates[-1])
 
     def get_resume_for_job(self, job_title, job_desc=""):
         """
         Returns (resume_path, resume_label) based on job title and description.
-        Uses MYRESUME.pdf universally when present; otherwise routes between WebD and DS resumes.
+        Uses DATASCIENCERESUME_All_Projects_GitHub_Links.pdf (or MYRESUME.pdf) when present.
         """
         if self.primary_resume and os.path.exists(self.primary_resume):
-            return self.primary_resume, "Master Resume (MYRESUME.pdf)"
+            return self.primary_resume, f"Data Science / Master ({os.path.basename(self.primary_resume)})"
         combined = f"{job_title} {job_desc or ''}".lower()
 
         # Keywords strongly indicating Web Development & Software Engineering
