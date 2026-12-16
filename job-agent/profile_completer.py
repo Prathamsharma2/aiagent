@@ -270,22 +270,37 @@ def complete_instahyre(page, ud: dict, prof: dict, resume_path: str) -> dict:
 
 def complete_cutshort(page, ud: dict, prof: dict, resume_path: str) -> dict:
     res = {"status": "incomplete", "actions": []}
-    page.goto("https://cutshort.io/profile/candidate-dashboard", timeout=25000, wait_until="domcontentloaded")
-    page.wait_for_timeout(2800)
-    if _safe_click(page, "button:has-text('Create talent card'), a:has-text('Create talent card')"):
-        res["actions"].append("click:Create talent card")
-        page.wait_for_timeout(2200)
+    page.goto("https://cutshort.io/profile/create-signal", timeout=25000, wait_until="domcontentloaded")
+    page.wait_for_timeout(2500)
 
-    for step in range(5):
-        if _upload_resume_any(page, resume_path, prefer_exclude=""):
-            res["actions"].append(f"uploaded:{os.path.basename(resume_path)}")
+    if _upload_resume_any(page, resume_path, prefer_exclude=""):
+        res["actions"].append(f"uploaded:{os.path.basename(resume_path)}")
+        # Cutshort takes ~10-20s to finish "Uploading..." and parse resume PDF
+        for _ in range(15):
+            try:
+                still_up = page.evaluate("() => (document.body?.innerText || '').includes('Uploading...')")
+                if not still_up:
+                    break
+            except Exception:
+                break
+            page.wait_for_timeout(1500)
+
+    for step in range(6):
         acts = _generic_fill_profile_fields(page, ud, prof)
         if acts:
             res["actions"].extend(acts)
-        # Click common Continue/Next/Save buttons inside talent card flow
-        if _safe_click(page, "button:has-text('Continue'), button:has-text('Next'), button:has-text('Save'), button[type='submit']"):
+        # Pick any visible react-select / dropdown first option if empty
+        try:
+            for rs in page.locator("input[id*='react-select']").all()[:3]:
+                if rs.is_visible(timeout=150):
+                    rs.click()
+                    page.wait_for_timeout(500)
+                    _safe_click(page, "[id*='react-select'][id*='option']", timeout=600)
+        except Exception:
+            pass
+        if _safe_click(page, "button:has-text('Continue'), button:has-text('Next'), button:has-text('Save'), button:has-text('Create'), button[type='submit']"):
             res["actions"].append(f"advance_{step+1}")
-            page.wait_for_timeout(1500)
+            page.wait_for_timeout(1800)
         else:
             break
 
@@ -303,14 +318,29 @@ def complete_hirist(page, ud: dict, prof: dict, resume_path: str) -> dict:
     ):
         try:
             page.goto(sub, timeout=20000, wait_until="domcontentloaded")
-            page.wait_for_timeout(1800)
+            page.wait_for_timeout(2000)
+            if "addPersonalDetails" in sub:
+                _safe_fill(page, "input[name='name']", ud["name"], only_if_empty=False)
+                _safe_fill(page, "input[name='phoneNumber']", ud["phone"], only_if_empty=True)
+                _safe_fill(page, "input[name='linkedin']", ud["linkedin_url"], only_if_empty=True)
+                _safe_fill(page, "input[name='github']", ud["github_url"], only_if_empty=True)
+                # Fill visible location autocomplete if present
+                try:
+                    loc_inp = page.locator("input[placeholder*='location' i], input[aria-autocomplete='list']").first
+                    if loc_inp.is_visible(timeout=300):
+                        loc_inp.click()
+                        loc_inp.press_sequentially("Gurgaon", delay=40)
+                        page.wait_for_timeout(1000)
+                        _safe_click(page, "[role='option'], .MuiAutocomplete-option", timeout=800)
+                except Exception:
+                    pass
             acts = _generic_fill_profile_fields(page, ud, prof)
             res["actions"].extend(acts)
             if _upload_resume_any(page, resume_path):
                 res["actions"].append(f"uploaded:{os.path.basename(resume_path)}")
-            if _safe_click(page, "button[type='submit'], button:has-text('Save'), button:has-text('Continue'), button:has-text('Next')"):
+            if _safe_click(page, "button[type='submit']:has-text('Save & Next'), button[type='submit'], button:has-text('Save'), button:has-text('Continue'), button:has-text('Next')"):
                 res["actions"].append(f"save:{sub.rsplit('/', 1)[-1]}")
-                page.wait_for_timeout(1200)
+                page.wait_for_timeout(1800)
         except Exception:
             pass
 

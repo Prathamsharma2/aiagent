@@ -56,8 +56,90 @@ def _has_captcha_or_login_wall(page) -> str:
         return ""
 
 
+def _dismiss_cookie_banners(page):
+    """Safely dismisses cookie consent banners that intercept Save/Apply clicks."""
+    for sel in ("#acceptAll", "#onetrust-accept-btn-handler", "#cookieBanner button", "button:has-text('Accept All')", "button:has-text('Accept Cookies')"):
+        try:
+            b = page.locator(sel).first
+            if b.count() > 0 and b.is_visible(timeout=200):
+                b.click(timeout=1000, force=True)
+                page.wait_for_timeout(300)
+                break
+        except Exception:
+            pass
+    try:
+        page.evaluate("() => { const cb = document.querySelector('#cookieBanner, #cookieBannerWrapper'); if (cb) cb.remove(); }")
+    except Exception:
+        pass
+
+
+def _fill_foundit_employment_modal(page, user_data: dict) -> bool:
+    """Completes Foundit's mandatory Employment Details modal if triggered on Apply Now."""
+    _dismiss_cookie_banners(page)
+    try:
+        modal = page.locator(".modalBody, [role='dialog'], [class*='modal' i]").filter(has_text="Employment Details").first
+        if modal.count() == 0 or not modal.is_visible(timeout=500):
+            return False
+
+        inps = modal.locator("input:not([type='checkbox']):not([type='hidden'])")
+        cnt = inps.count()
+        # Foundit requires a positive (>0) annual salary; use expected/entry figure if current_salary is 0
+        raw_sal = str(user_data.get("current_salary") or "0").strip()
+        sal_val = raw_sal if (raw_sal.isdigit() and int(raw_sal) > 0) else "300000"
+
+        for i in range(cnt):
+            el = inps.nth(i)
+            try:
+                if not el.is_visible(timeout=150):
+                    continue
+                cur = (el.input_value() or "").strip()
+                cls = (el.get_attribute("class") or "").lower()
+                if "formfield" in cls and (not cur or cur == "0"):
+                    el.click(timeout=1500)
+                    el.fill("")
+                    el.press_sequentially(sal_val, delay=25)
+                    try:
+                        el.evaluate("e => { e.dispatchEvent(new Event('input', {bubbles:true})); e.dispatchEvent(new Event('change', {bubbles:true})); }")
+                    except Exception:
+                        pass
+                    continue
+                if "multiselectfield" in cls and not cur:
+                    el.click(timeout=1500)
+                    page.wait_for_timeout(500)
+                    if "carethide" in cls:
+                        leaf = modal.locator("span, div, li").filter(has_text="15 Days").last
+                        if leaf.count() > 0:
+                            leaf.click(force=True, timeout=1500)
+                    else:
+                        el.press_sequentially("Software", delay=40)
+                        page.wait_for_timeout(800)
+                        leaf = modal.locator("span, div, li").filter(has_text="Software").last
+                        if leaf.count() > 0:
+                            leaf.click(force=True, timeout=1500)
+            except Exception:
+                pass
+
+        try:
+            cb = modal.locator("input[type='checkbox']").first
+            if cb.count() > 0 and cb.is_visible(timeout=150) and not cb.is_checked():
+                cb.check(force=True)
+        except Exception:
+            pass
+
+        save_btn = modal.locator("button.continueBtn, button[type='submit']:has-text('Save'), button:has-text('Save')").first
+        if save_btn.count() > 0 and save_btn.is_visible(timeout=400):
+            save_btn.click(timeout=2500)
+            page.wait_for_timeout(2500)
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def _fill_apply_modal(page, user_data: dict, resume_path: str, job_title: str, company: str, job_desc: str, qa_ctx: dict):
     """Fills cover note, phone (+91), text inputs, radios, and resume uploads inside an open apply modal."""
+    if _fill_foundit_employment_modal(page, user_data):
+        return
     try:
         for fi in page.locator("input[type='file']").all()[:2]:
             try:
@@ -216,6 +298,7 @@ class PortalApplier:
         try:
             page.goto(search_url, timeout=25000, wait_until="domcontentloaded")
             page.wait_for_timeout(2500)
+            _dismiss_cookie_banners(page)
         except Exception as e:
             print(f"  ⚠️ [{portal_id.upper()}] Navigation failed: {e}", flush=True)
             return 0
@@ -417,6 +500,16 @@ class PortalApplier:
                     continue
 
                 # Handle modal or dedicated apply page form
+                if _fill_foundit_employment_modal(page, user_data):
+                    page.wait_for_timeout(1500)
+                    # Re-click Apply Now if saving Employment Details dismissed the modal without auto-submitting
+                    if not _verify_applied_state(page, btn if page.url == before_url else None):
+                        try:
+                            if btn.is_visible(timeout=400) and "applied" not in (btn.inner_text() or "").lower():
+                                btn.click(timeout=2500)
+                                page.wait_for_timeout(1800)
+                        except Exception:
+                            pass
                 _fill_apply_modal(page, user_data, self.resume_path, title, company, raw_txt, qa_ctx)
                 for sub_sel in (
                     "[role='dialog'] button[type='submit']",
