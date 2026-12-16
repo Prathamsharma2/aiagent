@@ -556,7 +556,7 @@ class QuestionAnswerer:
                 f"Dear Hiring Team at {company},\n\n"
                 f"I am excited to apply for the {job_title} role. With hands-on experience at HastyGo and SkyBrisk "
                 f"working across {skills_str}, I am eager to contribute measurable impact and am available on a 15-day notice period.\n\n"
-                f"Sincerely,\nPratham Sharma | 7988105180"
+                f"Sincerely,\nPratham Sharma | +91 7988105180"
             ))
 
         # Optional free local/Gemini LLM synthesis for truly bespoke questions

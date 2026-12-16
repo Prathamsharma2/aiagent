@@ -7,7 +7,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 from free_guard import FreeGuard
-from profile_loader import get_user_data_dict
+from profile_loader import choose_phone_value_for_element, get_user_data_dict
 from storage import clean_chrome_profile_state, get_portal_session_dir
 
 
@@ -261,7 +261,14 @@ def prefill_public_signup_fields(page, user_data: dict, resume_path: str, portal
                     continue
 
                 if itype == "tel" or any(k in meta for k in phone_keys):
-                    _fill_text_control(inp, user_data.get("phone", "7988105180"), "phone", filled)
+                    ph_val = choose_phone_value_for_element(inp, user_data)
+                    if _fill_text_control(inp, ph_val, "phone", filled):
+                        try:
+                            now_v = (inp.input_value() or "").strip()
+                            if now_v.startswith("+7") or now_v.startswith("7 988"):
+                                _fill_text_control(inp, user_data.get("phone_full", "+91 7988105180"), "phone", filled)
+                        except Exception:
+                            pass
                     continue
 
                 if tag == "textarea" and any(k in meta for k in ("summary", "about", "bio", "headline", "describe", "cover")):

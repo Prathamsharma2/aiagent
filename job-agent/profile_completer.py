@@ -5,7 +5,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 from free_guard import FreeGuard
-from profile_loader import get_user_data_dict, load_profile
+from profile_loader import choose_phone_value_for_element, get_user_data_dict, load_profile
 from storage import clean_chrome_profile_state, get_portal_session_dir
 
 
@@ -157,7 +157,15 @@ def _generic_fill_profile_fields(page, ud: dict, prof: dict) -> list[str]:
                     continue
                 for keys, val in rules:
                     if val and any(k in meta for k in keys):
-                        if _safe_fill(page, el, str(val), only_if_empty=True):
+                        target_val = choose_phone_value_for_element(el, ud) if keys[0] == "phone" else str(val)
+                        if _safe_fill(page, el, target_val, only_if_empty=True):
+                            if keys[0] == "phone":
+                                try:
+                                    now_v = (el.input_value() or "").strip()
+                                    if now_v.startswith("+7") or now_v.startswith("7 988"):
+                                        _safe_fill(page, el, ud.get("phone_full", "+91 7988105180"), only_if_empty=False)
+                                except Exception:
+                                    pass
                             done.append(keys[0])
                         break
             except Exception:
@@ -447,10 +455,12 @@ def complete_yc_waas(page, ud: dict, prof: dict, resume_path: str) -> dict:
         res["status"] = "needs_login"
         return res
 
-    # Step 1: Resume, First/Last/Email/LinkedIn/Phone, Country (+91 India), Radios, Location
+    # Step 1: Resume, First/Last/Email/LinkedIn/Phone (+91 India), Country, Radios, Location
     if _upload_resume_any(page, resume_path):
         res["actions"].append(f"uploaded:{os.path.basename(resume_path)}")
     res["actions"].extend(_generic_fill_profile_fields(page, ud, prof))
+    _safe_fill(page, "input[type='tel']", ud.get("phone_full", "+91 7988105180"), only_if_empty=False)
+    res["actions"].append("phone=+91 7988105180")
     _type_and_pick(page, "#react-select-2-input", "India", "[id*='react-select'][id*='option']")
     _safe_click(page, "label:has-text(\"I'm actively looking\"), input[name='share']", force=True)
     _safe_click(page, "label:has-text('No affiliation'), input[name='yc_affiliation']", force=True)

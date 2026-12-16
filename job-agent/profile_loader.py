@@ -34,6 +34,9 @@ def get_user_data_dict(cover_letter: str = "", resume_path: str = "") -> dict:
         "pronouns": p.get("pronouns", "He/Him"),
         "email": p.get("email", "kkrpratham33@gmail.com"),
         "phone": p.get("phone", "7988105180"),
+        "phone_dial_code": p.get("phone_dial_code", "+91"),
+        "phone_e164": f"{p.get('phone_dial_code', '+91')}{p.get('phone', '7988105180')}",
+        "phone_full": f"{p.get('phone_dial_code', '+91')} {p.get('phone', '7988105180')}",
         "country": p.get("country", "India"),
         "nationality": p.get("nationality", "Indian"),
         "locality": p.get("locality", "Thanesar"),
@@ -96,3 +99,29 @@ def format_resume_facts() -> str:
         f"Verified Skills: {', '.join(known_skills)}\n"
         f"Compensation & Logistics: Current CTC = {comp['current_ctc_annual']} | Expected CTC = {comp['expected_ctc_annual']} annual ({comp['expected_ctc_lpa']} LPA, {comp['expected_ctc_monthly']} monthly) | Notice Period = {comp['notice_period_days']} days | Authorized in India = Yes | Authorized in US/UK/EU/Canada = No | Requires Sponsorship = No."
     )
+
+
+def choose_phone_value_for_element(el, user_data: dict) -> str:
+    """
+    Returns '7988105180' when a separate +91 country-code prefix/box or maxlength<=10 is present,
+    and '+91 7988105180' when international/+1/+7 E.164 format is expected.
+    """
+    raw10 = str(user_data.get("phone") or "7988105180").strip()
+    dial = str(user_data.get("phone_dial_code") or "+91").strip()
+    full_num = f"{dial} {raw10}".strip()
+    try:
+        max_len = el.get_attribute("maxlength")
+        if max_len and str(max_len).isdigit() and int(max_len) <= 10:
+            return raw10
+        parent_txt = (el.evaluate("e => (e.closest('div,label,td,form')?.innerText || '').slice(0, 120)") or "").strip()
+        placeholder = (el.get_attribute("placeholder") or "").lower()
+        # Separate +91 prefix already shown beside the input -> fill 10 digits only
+        if "+91" in parent_txt and "+91" not in (el.input_value() or "") and not placeholder.startswith("+"):
+            return raw10
+        # Global tel inputs (especially ones starting with +1 / + / intl-tel-input / YC / Wellfound)
+        itype = (el.get_attribute("type") or "").lower()
+        if itype == "tel" or placeholder.startswith("+") or "+1" in parent_txt:
+            return full_num
+    except Exception:
+        pass
+    return raw10
