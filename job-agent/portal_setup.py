@@ -708,7 +708,23 @@ def _open_portal_context(p, portal: dict, portal_session_dir: str, win_x: int, w
             )
 
 
-def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_batch_sec: int = 900, custom_url: str = ""):
+def _merge_save_status(status_file: str, portal_id: str, entry: dict):
+    """Safely read-merges a single portal status entry so concurrent runs don't overwrite each other."""
+    data = {}
+    if os.path.exists(status_file):
+        try:
+            with open(status_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+    data[portal_id] = entry
+    with open(status_file, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+
+
+def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_batch_sec: int = 900, custom_url: str = "", status_file_override: str = ""):
     try:
         sys.stdout.reconfigure(line_buffering=True)
         sys.stderr.reconfigure(line_buffering=True)
@@ -725,7 +741,7 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_b
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
     data_dir = os.path.join(script_dir, "data")
-    status_file = os.path.join(data_dir, "portal_profiles.json")
+    status_file = status_file_override or os.path.join(data_dir, "portal_profiles.json")
     os.makedirs(data_dir, exist_ok=True)
 
     user_data = get_user_data_dict()
@@ -814,12 +830,12 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_b
                                 w["done"] = True
                                 was_auth = _looks_authenticated_redirect(w["init_url"], w.get("last_seen_url", ""))
                                 st = "session_saved" if was_auth else "closed_before_login"
-                                saved_status[portal["id"]] = {
+                                _merge_save_status(status_file, portal["id"], {
                                     "name": portal["name"],
                                     "session_dir": w["session_dir"],
                                     "status": st,
                                     "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                                }
+                                })
                                 print(f"  {'✅' if was_auth else '⚠️'} [{portal['name']}] Window closed -> {st}", flush=True)
                                 continue
 
@@ -845,12 +861,12 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_b
                             if flag in ("done", "skip") or auto_done:
                                 w["done"] = True
                                 st = "skipped" if flag == "skip" else "session_saved"
-                                saved_status[portal["id"]] = {
+                                _merge_save_status(status_file, portal["id"], {
                                     "name": portal["name"],
                                     "session_dir": w["session_dir"],
                                     "status": st,
                                     "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                                }
+                                })
                                 print(f"  {'⏭️' if st == 'skipped' else '✅'} [{portal['name']}] {st} ({cur_u[:60]})", flush=True)
                                 try:
                                     ctx.close()
@@ -858,8 +874,6 @@ def run_interactive(portal_filter: str = "", batch_size: int = 5, max_wait_per_b
                                     pass
                         except Exception:
                             w["done"] = True
-                    with open(status_file, "w", encoding="utf-8") as f:
-                        json.dump(saved_status, f, indent=2)
                     time.sleep(1.5)
             finally:
                 for w in window_entries:
@@ -879,6 +893,7 @@ if __name__ == "__main__":
         batch_n = 5
         custom_u = ""
         portal_arg = ""
+        status_override = ""
         skip_next = False
         positional = []
         for i, a in enumerate(args):
@@ -900,10 +915,13 @@ if __name__ == "__main__":
                 skip_next = True
             elif a.startswith("--portal="):
                 portal_arg = a.split("=", 1)[1]
+            elif a == "--status-file" and i + 1 < len(args):
+                status_override = args[i + 1]
+                skip_next = True
             elif not a.startswith("-") and not a.isdigit():
                 if a.startswith(("http://", "https://")) and not custom_u:
                     custom_u = a
                 else:
                     positional.append(a)
         filt = portal_arg or (",".join(positional) if positional else "")
-        run_interactive(portal_filter=filt, batch_size=batch_n, custom_url=custom_u)
+        run_interactive(portal_filter=filt, batch_size=batch_n, custom_url=custom_u, status_file_override=status_override)
