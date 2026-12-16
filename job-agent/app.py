@@ -9,6 +9,7 @@ from analyzer import ResumeAnalyzer
 from searcher import JobSearcher 
 from applier import JobApplier
 from naukri_applier import NaukriApplier
+from portal_applier import PortalApplier
 from wwr_applier import WWRApplier
 from cover_letter import CoverLetterGenerator
 from free_guard import FreeGuard
@@ -81,7 +82,7 @@ def run_agent():
     if len(sys.argv) > 1:
         for arg in sys.argv[1:]:
             a = arg.lower().replace("--", "").replace("platform=", "").replace("track=", "")
-            if a in ("linkedin", "naukri", "wwr", "all", "both"):
+            if a in ("linkedin", "naukri", "wwr", "portals", "hirist", "foundit", "cutshort", "yc_waas", "wellfound", "internshala", "all", "both"):
                 platform = a
             elif a in ("ds", "datascience", "data", "webd", "web"):
                 track = "ds" if a in ("ds", "datascience", "data") else "webd"
@@ -92,15 +93,18 @@ def run_agent():
         print("  1) LinkedIn (Easy Apply)")
         print("  2) Naukri (India 0-1 Yr Apply)")
         print("  3) We Work Remotely (WWR)")
-        print("  4) Both LinkedIn + Naukri + WWR Together (Default)")
+        print("  4) Logged-In Job Portals (Hirist, Foundit, Cutshort, YC, Wellfound, Internshala)")
+        print("  5) All Platforms Together (Default)")
         try:
-            choice = input("\nEnter choice [1-4] (default: 4): ").strip()
+            choice = input("\nEnter choice [1-5] (default: 5): ").strip()
             if choice == "1":
                 platform = "linkedin"
             elif choice == "2":
                 platform = "naukri"
             elif choice == "3":
                 platform = "wwr"
+            elif choice == "4":
+                platform = "portals"
             else:
                 platform = "all"
         except (KeyboardInterrupt, EOFError):
@@ -170,6 +174,7 @@ def run_agent():
     li_applied = 0
     naukri_applied = 0
     wwr_applied = 0
+    portals_applied = 0
     user_data = get_user_data(resume_path=default_resume)
     session_dir = os.path.join(script_dir, "data", "browser_session")
 
@@ -446,10 +451,21 @@ def run_agent():
             wwr.stop_session()
 
     # ==========================================
+    # MULTI-PORTALS (Hirist, Foundit, Cutshort, YC, Wellfound, Internshala)
+    # ==========================================
+    portal_targets = ("portals", "hirist", "foundit", "cutshort", "yc_waas", "wellfound", "internshala")
+    if platform in portal_targets or platform in ["all", "both"]:
+        chosen_portals = None if platform in ("portals", "all", "both") else [platform]
+        pa = PortalApplier(headless=False)
+        portal_res = pa.run_portals(portals=chosen_portals, user_data=user_data, max_per_portal=5)
+        portals_applied = sum(portal_res.values())
+        total_applied += portals_applied
+
+    # ==========================================
     # SUMMARY + APPLICATION ANALYTICS
     # ==========================================
     print("\n" + "=" * 60)
-    print(f"🏁 FINISHED HUNT: Total = {total_applied} (LinkedIn: {li_applied}, Naukri: {naukri_applied}, WWR: {wwr_applied})")
+    print(f"🏁 FINISHED HUNT: Total = {total_applied} (LinkedIn: {li_applied}, Naukri: {naukri_applied}, WWR: {wwr_applied}, Portals: {portals_applied})")
     print("🛡️ 100% Free Guarantee maintained. No paid services were accessed.")
     print("=" * 60)
     JobDatabase().print_analytics_report()
